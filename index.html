@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script>try{const t=localStorage.getItem('financescope-theme'),d=window.matchMedia('(prefers-color-scheme: dark)').matches;if(t==='light'||(!t&&!d)){document.documentElement.classList.add('light-mode');}if(localStorage.getItem('sidebar-collapsed')==='true'&&window.innerWidth>768){document.documentElement.classList.add('sidebar-collapsed');}}catch(e){}</script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Family Tree</title>
+  <link rel="stylesheet" href="/src/style.css" />
+  <style>
+    .tree-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; border: 2px solid #b48a3e; box-sizing: border-box; }
+    .tree-toolbar { padding: 12px 18px; border-bottom: 2px solid #b48a3e; background: #261c15; color: #f3e5c0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-family: Georgia, "Times New Roman", serif; }
+    html.light-mode .tree-toolbar { background: #efe1be; color: #2c1e16; }
+    .tree-body { flex: 1; display: flex; position: relative; overflow: hidden; }
+    #tree-canvas { flex: 1; width: 100%; height: 100%; cursor: grab; background: #211813; display: block; }
+    html.light-mode #tree-canvas { background: #d8cab2; }
+    #tree-canvas:active { cursor: grabbing; }
+    .detail-panel { position: fixed; right: 16px; top: 76px; bottom: 16px; z-index: 1000; width: 360px; max-width: 92vw; border: 2px solid #b48a3e; border-radius: 10px; background: #241a14; color: #f3e5c0; padding: 20px; overflow-y: auto; display: none; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.65), inset 0 0 0 1px rgba(212,175,55,0.25); font-family: Georgia, "Times New Roman", serif; }
+    html.light-mode .detail-panel { background: #f5ead1; color: #2c1e16; box-shadow: 0 20px 50px rgba(44,30,22,0.3), inset 0 0 0 1px rgba(180,138,62,0.35); }
+    .detail-panel.open { display: flex; }
+    @media (max-width: 768px) {
+      .tree-toolbar { padding: 8px 10px; gap: 6px; }
+      .tree-toolbar .btn { padding: 6px 10px; font-size: 0.78rem; }
+      .detail-panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; max-height: 60vh; padding: 14px; }
+      #tree-canvas { touch-action: none; -webkit-user-select: none; user-select: none; }
+    }
+    .btn { padding: 8px 14px; border-radius: 6px; border: 1px solid #b48a3e; background: #2c2017; color: #f3e5c0; cursor: pointer; font-weight: 600; font-size: 0.85rem; display: inline-flex; align-items: center; justify-content: center; font-family: Georgia, "Times New Roman", serif; }
+    html.light-mode .btn { background: #f8eed4; color: #2c1e16; }
+    .btn-primary { background: #7f1d1d !important; color: #fef3c7 !important; border-color: #d4af37 !important; }
+    .btn-danger { background: #991b1b !important; color: #fef3c7 !important; border-color: #ef4444 !important; }
+    .form-group { margin-bottom: 10px; }
+    .form-group label { display: block; font-size: 0.78rem; color: #d4af37; margin-bottom: 4px; font-weight: 600; }
+    html.light-mode .form-group label { color: #78350f; }
+    .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #b48a3e; background: #1b130e; color: #f3e5c0; box-sizing: border-box; font-size: 0.9rem; font-family: Georgia, "Times New Roman", serif; }
+    html.light-mode .form-group input, html.light-mode .form-group select, html.light-mode .form-group textarea { background: #fdf6e7; color: #2c1e16; }
+    .rel-chip { display: inline-block; padding: 4px 10px; border-radius: 999px; border: 1px solid #b48a3e; background: rgba(180,138,62,0.18); color: #fbbf24; font-size: 0.8rem; margin: 2px 4px 2px 0; cursor: pointer; }
+    html.light-mode .rel-chip { color: #78350f; background: rgba(180,138,62,0.22); }
+  </style>
+</head>
+<body>
+  <div class="tree-shell">
+    <div class="tree-toolbar">
+      <strong style="font-size:1.05rem;">🌳 Family Tree</strong>
+      <select id="main-person-select" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; max-width:190px;">
+        <option value="">All</option>
+      </select>
+      <input type="text" id="tree-search" placeholder="Search person..." style="padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; width:170px;" />
+      <button id="add-root-btn" class="btn btn-primary" title="Add a new person">+ Add Person</button>
+      <button id="arrange-btn" class="btn" title="Auto-arrange neatly">✨ Auto-Arrange</button>
+      <button id="toggle-dim-btn" class="btn" title="Switch 2D / 3D">3D</button>
+      <button id="export-btn" class="btn" title="Export family tree as JSON">Export</button>
+      <label for="import-file" class="btn" title="Import family tree from JSON" style="margin:0;">Import</label>
+      <input type="file" id="import-file" accept="application/json,.json" style="display:none;" />
+      <button id="themeToggle" class="btn" title="Toggle Light/Dark Theme" style="margin-left:auto;">🌓</button>
+    </div>
+
+        <div class="tree-body">
+          <div id="tree-3d" style="flex:1; width:100%; height:100%; position:relative; overflow:hidden;"></div>
+          <!-- Floating Google-style Main Person (mobile) & Zoom Controls -->
+          <div style="position:fixed; right:20px; bottom:24px; z-index:60; display:flex; flex-direction:column; gap:10px; align-items:center;">
+            <button id="mobile-main-person-btn" title="Select Main Person" style="width:42px; height:42px; border-radius:50%; border:1px solid var(--border-color); background:var(--bg-secondary); color:var(--text-primary); font-size:1.1rem; cursor:pointer; box-shadow:0 4px 14px rgba(0,0,0,0.25); display:flex; align-items:center; justify-content:center;">👤</button>
+            <div style="display:flex; flex-direction:column; background:var(--bg-secondary); border:1px solid var(--border-color); border-radius:10px; overflow:hidden; box-shadow:0 4px 14px rgba(0,0,0,0.25);">
+              <button id="zoom-in-btn" title="Zoom In" style="width:40px; height:38px; border:none; border-bottom:1px solid var(--border-color); background:transparent; color:var(--text-primary); font-size:1.2rem; font-weight:700; cursor:pointer;">+</button>
+              <button id="zoom-out-btn" title="Zoom Out" style="width:40px; height:38px; border:none; border-bottom:1px solid var(--border-color); background:transparent; color:var(--text-primary); font-size:1.2rem; font-weight:700; cursor:pointer;">−</button>
+              <button id="fit-btn" title="Fit View" style="width:40px; height:38px; border:none; background:transparent; color:var(--text-primary); font-size:1rem; cursor:pointer;">⌖</button>
+            </div>
+          </div>
+
+          <aside class="detail-panel" id="detail-panel">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <h3 style="margin:0;">Person Details</h3>
+              <button id="close-detail-btn" class="btn">✕</button>
+            </div>
+            <form id="person-form">
+              <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
+                <div id="p-avatar-preview" style="width:48px; height:48px; border-radius:50%; background:#6366f1; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; overflow:hidden; flex-shrink:0;">?</div>
+                <div>
+                  <label for="p-avatar-file" class="btn" style="display:inline-block; font-size:0.8rem;">Upload Picture</label>
+                  <input type="file" id="p-avatar-file" accept="image/*" style="display:none;" />
+                  <input type="hidden" id="p-avatar-url" />
+                </div>
+              </div>
+              <div class="form-group"><label>Name</label><input type="text" id="p-name" placeholder="(Optional)" /></div>
+              <div class="form-group">
+                <label>Gender</label>
+                <select id="p-gender">
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <details style="margin-bottom:10px; border:1px solid var(--border-color); border-radius:8px; padding:8px 10px;">
+                <summary style="cursor:pointer; font-size:0.85rem; font-weight:600; color:var(--text-secondary);">Optional Details (Dates, Phone, Email, Notes)</summary>
+                <div style="margin-top:10px;">
+                  <div class="form-group"><label>Birth Date</label><input type="date" id="p-birth" /></div>
+                  <div class="form-group"><label>Wedding Date</label><input type="date" id="p-wedding" /></div>
+                  <div class="form-group"><label>Phone</label><input type="tel" id="p-phone" /></div>
+                  <div class="form-group"><label>Email</label><input type="email" id="p-email" /></div>
+                  <div class="form-group"><label>Notes</label><textarea id="p-notes" rows="2"></textarea></div>
+                </div>
+              </details>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Update Details</button>
+            </form>
+
+            <div style="border-top:1px solid var(--border-color); padding-top:12px;">
+              <strong style="font-size:0.9rem;">Relations</strong>
+              <div id="p-relations" style="margin-top:8px; font-size:0.85rem;"></div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
+                <button id="add-child-btn" class="btn">+ New Child</button>
+                <button id="add-spouse-btn" class="btn">+ New Spouse</button>
+                <button id="add-parent-btn" class="btn">+ New Parent</button>
+              </div>
+            </div>
+
+            <div style="display:flex; gap:8px; margin-top:auto; flex-wrap:wrap;">
+              <button id="link-person-btn" type="button" class="btn btn-primary" style="flex:1;">Link Person</button>
+              <button id="toggle-collapse-btn" type="button" class="btn" style="flex:1;">Minimize / Expand</button>
+              <button id="expand-next-btn" type="button" class="btn" style="flex:1;">Reveal Next</button>
+              <button id="delete-person-btn" type="button" class="btn btn-danger" style="flex:1;">Delete</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+  </div>
+
+  <script type="module" src="/src/family-tree.js"></script>
+</body>
+</html>
