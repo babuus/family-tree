@@ -25,7 +25,7 @@ let visibleNodeIds = null;
 let highlightEdgeIds = new Set();
 let collapsedIds = new Set();
 let linkFromId = null;
-let is3D = true;
+let is3D = false;
 let graph = null;
 let autosaveTimer = null;
 
