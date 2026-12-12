@@ -311,11 +311,8 @@ function renderGraph() {
   const nodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
 
   const displayNodes = visibleNodes.map((n) => {
-    if (!is3D) {
-      const { x, y, z, fx, fy, fz, ...rest } = n;
-      return rest;
-    }
-    return { ...n };
+    const { x, y, z, fx, fy, fz, ...rest } = n;
+    return rest;
   });
   const displayLinks = [];
 
@@ -369,20 +366,14 @@ function renderGraph() {
     const getLinkColor = (l) => {
       const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
       if (isHi) return '#d97706';
-      if (!is3D) {
-        if (selectedId) {
-          return l.relation === 'spouse' || l.relation === 'union'
-            ? (isLight ? 'rgba(153, 27, 27, 0.14)' : 'rgba(212, 175, 55, 0.12)')
-            : (isLight ? 'rgba(92, 64, 51, 0.10)' : 'rgba(212, 175, 55, 0.08)');
-        }
-        return l.relation === 'spouse' || l.relation === 'union'
-          ? (isLight ? 'rgba(153, 27, 27, 0.55)' : 'rgba(212, 175, 55, 0.55)')
-          : (isLight ? 'rgba(92, 64, 51, 0.42)' : 'rgba(212, 175, 55, 0.35)');
-      }
       if (selectedId) {
-        return l.relation === 'spouse' || l.relation === 'union' ? 'rgba(236,72,153,0.18)' : 'rgba(99,102,241,0.15)';
+        return l.relation === 'spouse' || l.relation === 'union'
+          ? (isLight ? 'rgba(153, 27, 27, 0.14)' : 'rgba(212, 175, 55, 0.12)')
+          : (isLight ? 'rgba(92, 64, 51, 0.10)' : 'rgba(212, 175, 55, 0.08)');
       }
-      return l.relation === 'spouse' || l.relation === 'union' ? '#ec4899' : '#6366f1';
+      return l.relation === 'spouse' || l.relation === 'union'
+        ? (isLight ? 'rgba(153, 27, 27, 0.55)' : 'rgba(212, 175, 55, 0.55)')
+        : (isLight ? 'rgba(92, 64, 51, 0.42)' : 'rgba(212, 175, 55, 0.35)');
     };
     const getLinkWidth = (l) => {
       const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
