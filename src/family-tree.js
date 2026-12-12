@@ -311,7 +311,13 @@ function renderGraph() {
   );
   const nodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
 
-  const displayNodes = visibleNodes.map((n) => ({ ...n }));
+  const displayNodes = visibleNodes.map((n) => {
+    if (!is3D) {
+      const { x, y, z, fx, fy, fz, ...rest } = n;
+      return rest;
+    }
+    return { ...n };
+  });
   const displayLinks = [];
 
   const parentsByChild = new Map();
