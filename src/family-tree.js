@@ -581,7 +581,10 @@ function renderGraph() {
             markDirty();
           }
         })
-        .onNodeClick(handleNodeClick);
+        .onNodeClick(handleNodeClick)
+        .dagMode('radialout')
+        .dagLevelDistance(75)
+        .onDagError(() => false);
       graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 35 : 75));
       graph.d3Force('charge').strength(-200);
     } else {
@@ -626,7 +629,10 @@ function renderGraph() {
             markDirty();
           }
         })
-        .onNodeClick(handleNodeClick);
+        .onNodeClick(handleNodeClick)
+        .dagMode('radialout')
+        .dagLevelDistance(75)
+        .onDagError(() => false);
 
       const controls = graph.controls();
       if (controls) {
