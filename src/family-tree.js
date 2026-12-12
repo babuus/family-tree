@@ -137,7 +137,6 @@ function autoArrange(fit = true) {
   const visSet = new Set(vis.map((n) => n.id));
   const nodeMap = new Map(vis.map((n) => [n.id, n]));
 
-  // Build adjacency for generations
   const parentsOf = new Map();
   const childrenOf = new Map();
   const spousesOf = new Map();
@@ -158,86 +157,77 @@ function autoArrange(fit = true) {
     }
   });
 
-  // Assign generations
-  const gen = new Map();
-  const roots = vis.filter((n) => parentsOf.get(n.id).length === 0);
-  const queue = roots.map((r) => r.id);
-  roots.forEach((r) => gen.set(r.id, 0));
+  const visited = new Set();
 
-  let guard = 0;
-  while (queue.length > 0 && guard++ < 5000) {
-    const id = queue.shift();
-    const g = gen.get(id) ?? 0;
-    spousesOf.get(id).forEach((spId) => {
-      if (!gen.has(spId)) {
-        gen.set(spId, g);
-        queue.push(spId);
-      }
+  // Build a family unit [primary, spouse?] and its children's subtrees
+  function buildSubtree(personId) {
+    if (visited.has(personId)) return null;
+    visited.add(personId);
+    const person = nodeMap.get(personId);
+    const spId = spousesOf.get(personId).find((id) => !visited.has(id));
+    let pair = [person];
+    if (spId && nodeMap.has(spId)) {
+      visited.add(spId);
+      const sp = nodeMap.get(spId);
+      pair = person.gender === 'female' && sp.gender !== 'female' ? [sp, person] : [person, sp];
+    }
+
+    const childIds = new Set();
+    pair.forEach((p) => {
+      childrenOf.get(p.id).forEach((cid) => childIds.add(cid));
     });
-    childrenOf.get(id).forEach((cId) => {
-      const nextG = g + 1;
-      if (!gen.has(cId) || gen.get(cId) < nextG) {
-        gen.set(cId, nextG);
-        queue.push(cId);
-      }
+
+    const childTrees = [];
+    childIds.forEach((cid) => {
+      const sub = buildSubtree(cid);
+      if (sub) childTrees.push(sub);
+    });
+
+    const pairW = pair.length === 2 ? FRAME_W * 2 + SPOUSE_GAP : FRAME_W;
+    const childrenW = childTrees.reduce((sum, c) => sum + c.width, 0) + Math.max(0, childTrees.length - 1) * SIBLING_GAP;
+    const width = Math.max(pairW, childrenW);
+
+    return { pair, pairW, childTrees, childrenW, width };
+  }
+
+  function layoutSubtree(tree, centerX, y) {
+    if (tree.pair.length === 2) {
+      tree.pair[0].x = Math.round(centerX - (FRAME_W + SPOUSE_GAP) / 2);
+      tree.pair[0].y = Math.round(y);
+      tree.pair[1].x = Math.round(centerX + (FRAME_W + SPOUSE_GAP) / 2);
+      tree.pair[1].y = Math.round(y);
+    } else {
+      tree.pair[0].x = Math.round(centerX);
+      tree.pair[0].y = Math.round(y);
+    }
+
+    let curX = centerX - tree.childrenW / 2;
+    tree.childTrees.forEach((child) => {
+      const childCenterX = curX + child.width / 2;
+      layoutSubtree(child, childCenterX, y + GEN_GAP);
+      curX += child.width + SIBLING_GAP;
     });
   }
+
+  // Start from roots (people with no parents)
+  const roots = vis.filter((n) => parentsOf.get(n.id).length === 0);
+  const forest = [];
+  roots.forEach((r) => {
+    const t = buildSubtree(r.id);
+    if (t) forest.push(t);
+  });
+  // Catch any remaining nodes (e.g. cycles)
   vis.forEach((n) => {
-    if (!gen.has(n.id)) gen.set(n.id, 0);
+    const t = buildSubtree(n.id);
+    if (t) forest.push(t);
   });
 
-  // Group by generation
-  const byGen = new Map();
-  vis.forEach((n) => {
-    const g = gen.get(n.id);
-    if (!byGen.has(g)) byGen.set(g, []);
-    byGen.get(g).push(n);
-  });
-
-  const sortedGens = Array.from(byGen.keys()).sort((a, b) => a - b);
-  sortedGens.forEach((g) => {
-    const row = byGen.get(g);
-    const placed = new Set();
-    const units = [];
-
-    row.forEach((n) => {
-      if (placed.has(n.id)) return;
-      const spId = spousesOf.get(n.id).find((sid) => !placed.has(sid) && gen.get(sid) === g);
-      if (spId && nodeMap.has(spId)) {
-        const sp = nodeMap.get(spId);
-        // Put husband on left, wife on right
-        const pair = n.gender === 'female' && sp.gender !== 'female' ? [sp, n] : [n, sp];
-        units.push(pair);
-        placed.add(n.id);
-        placed.add(spId);
-      } else {
-        units.push([n]);
-        placed.add(n.id);
-      }
-    });
-
-    // Compute total width of this generation row
-    let totalW = 0;
-    units.forEach((u, idx) => {
-      totalW += u.length === 2 ? FRAME_W * 2 + SPOUSE_GAP : FRAME_W;
-      if (idx < units.length - 1) totalW += SIBLING_GAP;
-    });
-
-    let curX = -totalW / 2;
-    const y = g * GEN_GAP;
-    units.forEach((u) => {
-      if (u.length === 2) {
-        u[0].x = Math.round(curX + FRAME_W / 2);
-        u[0].y = Math.round(y);
-        u[1].x = Math.round(curX + FRAME_W + SPOUSE_GAP + FRAME_W / 2);
-        u[1].y = Math.round(y);
-        curX += FRAME_W * 2 + SPOUSE_GAP + SIBLING_GAP;
-      } else {
-        u[0].x = Math.round(curX + FRAME_W / 2);
-        u[0].y = Math.round(y);
-        curX += FRAME_W + SIBLING_GAP;
-      }
-    });
+  const FAMILY_GAP = 90;
+  const totalForestW = forest.reduce((s, t) => s + t.width, 0) + Math.max(0, forest.length - 1) * FAMILY_GAP;
+  let curX = -totalForestW / 2;
+  forest.forEach((t) => {
+    layoutSubtree(t, curX + t.width / 2, 0);
+    curX += t.width + FAMILY_GAP;
   });
 
   markDirty();
