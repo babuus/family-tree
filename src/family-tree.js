@@ -336,19 +336,12 @@ function renderGraph() {
         const uId = `union_${[p1.id, p2.id].sort().join('_')}`;
         if (!unionNodes.has(uId)) {
           unionNodes.set(uId, true);
-          const hasCoords = p1.x != null && p1.y != null && p2.x != null && p2.y != null;
           displayNodes.push({
             id: uId,
             isUnion: true,
             name: '',
-            ...(hasCoords
-              ? {
-                  x: (p1.x + p2.x) / 2,
-                  y: (p1.y + p2.y) / 2,
-                  fx: (p1.x + p2.x) / 2,
-                  fy: (p1.y + p2.y) / 2,
-                }
-              : {}),
+            p1Id: p1.id,
+            p2Id: p2.id,
           });
           displayLinks.push({ id: pEdges[0].id, source: p1.id, target: uId, relation: 'union', origIds: pEdges.map((x) => x.id) });
           displayLinks.push({ id: pEdges[1].id, source: p2.id, target: uId, relation: 'union', origIds: pEdges.map((x) => x.id) });
@@ -636,9 +629,26 @@ function renderGraph() {
             markDirty();
           }
         })
-        .onNodeClick(handleNodeClick);
-      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 28 : 55));
-      graph.d3Force('charge').strength(-120);
+        .onNodeClick(handleNodeClick)
+        .dagMode('td')
+        .dagLevelDistance(95)
+        .onDagError(() => false)
+        .onEngineTick(() => {
+          const data = graph.graphData();
+          const byId = new Map(data.nodes.map((n) => [n.id, n]));
+          data.nodes.forEach((n) => {
+            if (n.isUnion && n.p1Id && n.p2Id) {
+              const p1 = byId.get(n.p1Id);
+              const p2 = byId.get(n.p2Id);
+              if (p1 && p2 && p1.x != null && p2.x != null) {
+                n.x = (p1.x + p2.x) / 2;
+                n.y = (p1.y + p2.y) / 2;
+              }
+            }
+          });
+        });
+      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 48 : 90));
+      graph.d3Force('charge').strength(-320);
   } else {
     graph.backgroundColor(bg);
   }
