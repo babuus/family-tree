@@ -4,18 +4,23 @@
   <script>try{const t=localStorage.getItem('financescope-theme'),d=window.matchMedia('(prefers-color-scheme: dark)').matches;if(t==='light'||(!t&&!d)){document.documentElement.classList.add('light-mode');}if(localStorage.getItem('sidebar-collapsed')==='true'&&window.innerWidth>768){document.documentElement.classList.add('sidebar-collapsed');}}catch(e){}</script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Family Tree</title>
+  <title>Wizarding Family Tree</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Crimson+Pro:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/src/style.css" />
   <style>
-    .tree-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; border: 2px solid #b48a3e; box-sizing: border-box; }
-    .tree-toolbar { padding: 12px 18px; border-bottom: 2px solid #b48a3e; background: #261c15; color: #f3e5c0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-family: Georgia, "Times New Roman", serif; }
-    html.light-mode .tree-toolbar { background: #efe1be; color: #2c1e16; }
+    .tree-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; border: 2px solid #b48a3e; box-sizing: border-box; background: #140e0b; }
+    .tree-toolbar { padding: 12px 18px; border-bottom: 2px solid #b48a3e; background: linear-gradient(180deg, #2b1d15 0%, #1d130e 100%); color: #f3e5c0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-family: "Cinzel", Georgia, "Times New Roman", serif; box-shadow: 0 4px 18px rgba(0,0,0,0.45); z-index: 20; }
+    html.light-mode .tree-toolbar { background: linear-gradient(180deg, #f3e5c2 0%, #e7d4a8 100%); color: #2c1e16; }
     .tree-body { flex: 1; display: flex; position: relative; overflow: hidden; }
-    #tree-canvas { flex: 1; width: 100%; height: 100%; cursor: grab; background: #211813; display: block; }
-    html.light-mode #tree-canvas { background: #d8cab2; }
-    #tree-canvas:active { cursor: grabbing; }
-    .detail-panel { position: fixed; right: 16px; top: 76px; bottom: 16px; z-index: 1000; width: 360px; max-width: 92vw; border: 2px solid #b48a3e; border-radius: 10px; background: #241a14; color: #f3e5c0; padding: 20px; overflow-y: auto; display: none; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.65), inset 0 0 0 1px rgba(212,175,55,0.25); font-family: Georgia, "Times New Roman", serif; }
-    html.light-mode .detail-panel { background: #f5ead1; color: #2c1e16; box-shadow: 0 20px 50px rgba(44,30,22,0.3), inset 0 0 0 1px rgba(180,138,62,0.35); }
+    #tree-canvas, #tree-3d { flex: 1; width: 100%; height: 100%; cursor: grab; background: #16100c; display: block; }
+    html.light-mode #tree-canvas, html.light-mode #tree-3d { background: #e8d8b5; }
+    #tree-canvas:active, #tree-3d:active { cursor: grabbing; }
+    .detail-panel { position: fixed; right: 16px; top: 76px; bottom: 16px; z-index: 1000; width: 360px; max-width: 92vw; border: 2px solid #b48a3e; border-radius: 10px; background: linear-gradient(180deg, #241913 0%, #18100c 100%); color: #f3e5c0; padding: 20px; overflow-y: auto; display: none; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.75), inset 0 0 0 1px rgba(212,175,55,0.28); font-family: "Crimson Pro", Georgia, "Times New Roman", serif; }
+    html.light-mode .detail-panel { background: linear-gradient(180deg, #f8eed4 0%, #efe0bb 100%); color: #2c1e16; box-shadow: 0 20px 50px rgba(44,30,22,0.3), inset 0 0 0 1px rgba(180,138,62,0.35); }
+    .detail-panel h3 { font-family: "Cinzel", Georgia, serif; color: #e5c158; letter-spacing: 0.03em; }
+    html.light-mode .detail-panel h3 { color: #6b211a; }
     .detail-panel.open { display: flex; }
     @media (max-width: 768px) {
       .tree-toolbar { padding: 8px 10px; gap: 6px; }
@@ -39,14 +44,13 @@
 <body>
   <div class="tree-shell">
     <div class="tree-toolbar">
-      <strong style="font-size:1.05rem;">🌳 Family Tree</strong>
+      <strong style="font-size:1.05rem; letter-spacing:0.04em; color:#e5c158;">⚡ Family Tree</strong>
       <select id="main-person-select" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; max-width:190px;">
         <option value="">All</option>
       </select>
-      <input type="text" id="tree-search" placeholder="Search person..." style="padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; width:170px;" />
+      <input type="text" id="tree-search" placeholder="Search wizard or witch..." style="padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; width:180px;" />
       <button id="add-root-btn" class="btn btn-primary" title="Add a new person">+ Add Person</button>
       <button id="arrange-btn" class="btn" title="Auto-arrange neatly">✨ Auto-Arrange</button>
-      <button id="toggle-dim-btn" class="btn" title="Switch 2D / 3D">2D</button>
       <button id="export-btn" class="btn" title="Export family tree as JSON">Export</button>
       <label for="import-file" class="btn" title="Import family tree from JSON" style="margin:0;">Import</label>
       <input type="file" id="import-file" accept="application/json,.json" style="display:none;" />

@@ -1,4 +1,3 @@
-import ForceGraph3D from '3d-force-graph';
 import ForceGraph from 'force-graph';
 import * as THREE from 'three';
 import { showToast } from './toast.js';
@@ -25,7 +24,7 @@ let visibleNodeIds = null;
 let highlightEdgeIds = new Set();
 let collapsedIds = new Set();
 let linkFromId = null;
-let is3D = false;
+
 let graph = null;
 let autosaveTimer = null;
 
@@ -221,7 +220,7 @@ function get2DAvatarImage(url) {
   entry.img.crossOrigin = 'anonymous';
   entry.img.onload = () => {
     entry.loaded = true;
-    if (graph && !is3D) graph.refresh();
+    if (graph) graph.refresh();
   };
   entry.img.src = url;
   avatarImageCache.set(url, entry);
@@ -340,7 +339,7 @@ function renderGraph() {
         const uId = `union_${[p1.id, p2.id].sort().join('_')}`;
         if (!unionNodes.has(uId)) {
           unionNodes.set(uId, true);
-          const hasCoords = !is3D && p1.x != null && p1.y != null && p2.x != null && p2.y != null;
+          const hasCoords = p1.x != null && p1.y != null && p2.x != null && p2.y != null;
           displayNodes.push({
             id: uId,
             isUnion: true,
@@ -387,7 +386,7 @@ function renderGraph() {
     };
     const getLinkWidth = (l) => {
       const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
-      return isHi ? 2.5 : !is3D ? 1 : 1.2;
+      return isHi ? 2.5 : 1;
     };
     const handleNodeClick = (n) => {
       if (n.isUnion) return;
@@ -412,13 +411,57 @@ function renderGraph() {
       selectPerson(n.id);
     };
 
-    if (!is3D) {
-      graph = ForceGraph()(container)
-        .backgroundColor(bg)
-        .width(container.clientWidth || window.innerWidth - 260)
-        .height(container.clientHeight || window.innerHeight - 60)
-        .enableNodeDrag(true)
-        .nodeCanvasObject((n, ctx, globalScale) => {
+    const drawInfinityWall = (ctx, globalScale) => {
+      const lightMode = document.documentElement.classList.contains('light-mode');
+      const inv = ctx.getTransform().inverse();
+      const w = ctx.canvas.width;
+      const h = ctx.canvas.height;
+      const topLeft = inv.transformPoint(new DOMPoint(0, 0));
+      const botRight = inv.transformPoint(new DOMPoint(w, h));
+      const minX = Math.min(topLeft.x, botRight.x);
+      const maxX = Math.max(topLeft.x, botRight.x);
+      const minY = Math.min(topLeft.y, botRight.y);
+      const maxY = Math.max(topLeft.y, botRight.y);
+
+      const tile = 90;
+      const startX = Math.floor(minX / tile) * tile;
+      const startY = Math.floor(minY / tile) * tile;
+
+      ctx.save();
+      // Subtle Hogwarts stone / damask diamond pattern on the infinite wall
+      ctx.strokeStyle = lightMode ? 'rgba(139, 98, 42, 0.11)' : 'rgba(212, 175, 55, 0.08)';
+      ctx.lineWidth = Math.max(0.5, 0.8 / globalScale);
+
+      ctx.beginPath();
+      for (let x = startX; x <= maxX + tile; x += tile) {
+        for (let y = startY; y <= maxY + tile; y += tile) {
+          // Diamond damask motif
+          ctx.moveTo(x + tile / 2, y);
+          ctx.lineTo(x + tile, y + tile / 2);
+          ctx.lineTo(x + tile / 2, y + tile);
+          ctx.lineTo(x, y + tile / 2);
+          ctx.closePath();
+        }
+      }
+      ctx.stroke();
+
+      // Subtle corner dots at diamond intersections
+      ctx.fillStyle = lightMode ? 'rgba(139, 98, 42, 0.16)' : 'rgba(212, 175, 55, 0.14)';
+      for (let x = startX; x <= maxX + tile; x += tile) {
+        for (let y = startY; y <= maxY + tile; y += tile) {
+          ctx.fillRect(x - 1, y - 1, 2, 2);
+        }
+      }
+      ctx.restore();
+    };
+
+    graph = ForceGraph()(container)
+      .backgroundColor(bg)
+      .width(container.clientWidth || window.innerWidth - 260)
+      .height(container.clientHeight || window.innerHeight - 60)
+      .enableNodeDrag(true)
+      .onRenderFramePre((ctx, globalScale) => drawInfinityWall(ctx, globalScale))
+      .nodeCanvasObject((n, ctx, globalScale) => {
           const lightMode = document.documentElement.classList.contains('light-mode');
           if (n.isUnion) {
             ctx.beginPath();
@@ -487,6 +530,21 @@ function renderGraph() {
           ctx.strokeStyle = isSel ? '#fbbf24' : '#d4af37';
           ctx.lineWidth = 0.6;
           ctx.strokeRect(px, py, pw, ph);
+
+          // Ornate Harry Potter corner flourishes on the frame
+          const fl = 3.5;
+          ctx.strokeStyle = isSel ? '#fef08a' : '#e5c158';
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          // Top-left
+          ctx.moveTo(x0 + 1, y0 + fl); ctx.lineTo(x0 + 1, y0 + 1); ctx.lineTo(x0 + fl, y0 + 1);
+          // Top-right
+          ctx.moveTo(x0 + fw - fl, y0 + 1); ctx.lineTo(x0 + fw - 1, y0 + 1); ctx.lineTo(x0 + fw - 1, y0 + fl);
+          // Bottom-left
+          ctx.moveTo(x0 + 1, y0 + fh - fl); ctx.lineTo(x0 + 1, y0 + fh - 1); ctx.lineTo(x0 + fl, y0 + fh - 1);
+          // Bottom-right
+          ctx.moveTo(x0 + fw - fl, y0 + fh - 1); ctx.lineTo(x0 + fw - 1, y0 + fh - 1); ctx.lineTo(x0 + fw - 1, y0 + fh - fl);
+          ctx.stroke();
 
           // Small gender crest at top-right of frame
           const br = 2.8;
@@ -590,68 +648,6 @@ function renderGraph() {
         .onNodeClick(handleNodeClick);
       graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 28 : 55));
       graph.d3Force('charge').strength(-120);
-    } else {
-      graph = ForceGraph3D()(container)
-        .backgroundColor(bg)
-        .width(container.clientWidth || window.innerWidth - 260)
-        .height(container.clientHeight || window.innerHeight - 60)
-        .enableNodeDrag(true)
-        .nodeThreeObject((n) => {
-          if (n.isUnion) {
-            const geo = new THREE.SphereGeometry(2.5, 12, 12);
-            const mat = new THREE.MeshBasicMaterial({ color: '#ec4899' });
-            return new THREE.Mesh(geo, mat);
-          }
-          const group = new THREE.Group();
-          const mat = new THREE.SpriteMaterial({ map: makeBubbleTexture(n), transparent: true });
-          const bubble = new THREE.Sprite(mat);
-          bubble.scale.set(16, 19, 1);
-          group.add(bubble);
-          const label = (n.name || '').trim();
-          if (label) {
-            group.add(makeLabelSprite(collapsedIds.has(n.id) ? `${label} ▸` : label));
-          }
-          return group;
-        })
-        .linkColor(getLinkColor)
-        .linkCurvature(0)
-        .linkOpacity(0.55)
-        .linkDirectionalArrowLength((l) => (l.relation === 'spouse' || l.relation === 'union' ? 0 : 3.5))
-        .linkDirectionalArrowRelPos(1)
-        .linkWidth(getLinkWidth)
-        .linkDirectionalParticles((l) => {
-          const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
-          return isHi ? 3 : 0;
-        })
-        .linkDirectionalParticleWidth(3)
-        .onNodeDragEnd((n) => {
-          const orig = nodes.find((x) => x.id === n.id);
-          if (orig) {
-            orig.x = Math.round(n.x);
-            orig.y = Math.round(-n.y);
-            markDirty();
-          }
-        })
-        .onNodeClick(handleNodeClick)
-        .dagMode('radialout')
-        .dagLevelDistance(75)
-        .onDagError(() => false);
-
-      const controls = graph.controls();
-      if (controls) {
-        controls.enableRotate = true;
-        controls.enableZoom = true;
-        controls.enablePan = true;
-        controls.screenSpacePanning = true;
-        controls.zoomToCursor = true;
-        controls.enableDamping = true;
-        controls.dampingFactor = 0.08;
-        controls.zoomSpeed = 1.5;
-        controls.panSpeed = 1.4;
-        controls.minDistance = 5;
-        controls.maxDistance = 10000;
-      }
-    }
   } else {
     graph.backgroundColor(bg);
   }
@@ -847,48 +843,25 @@ async function init() {
   }
   document.getElementById('zoom-in-btn').addEventListener('click', () => {
     if (!graph) return;
-    if (is3D) {
-      const pos = graph.cameraPosition();
-      graph.cameraPosition({ x: pos.x * 0.75, y: pos.y * 0.75, z: pos.z * 0.75 }, undefined, 300);
-    } else {
-      graph.zoom(graph.zoom() * 1.35, 300);
-    }
+    graph.zoom(graph.zoom() * 1.35, 300);
   });
   document.getElementById('zoom-out-btn').addEventListener('click', () => {
     if (!graph) return;
-    if (is3D) {
-      const pos = graph.cameraPosition();
-      graph.cameraPosition({ x: pos.x * 1.3, y: pos.y * 1.3, z: pos.z * 1.3 }, undefined, 300);
-    } else {
-      graph.zoom(graph.zoom() * 0.75, 300);
-    }
+    graph.zoom(graph.zoom() * 0.75, 300);
   });
   document.getElementById('fit-btn').addEventListener('click', () => {
     if (graph) graph.zoomToFit(500);
   });
   document.getElementById('arrange-btn').addEventListener('click', () => {
-    if (!is3D && graph) {
+    if (graph) {
       nodes.forEach((n) => { delete n.fx; delete n.fy; delete n.fz; });
       renderGraph();
       graph.d3ReheatSimulation();
       setTimeout(() => graph?.zoomToFit(500), 600);
-      showToast('Re-arranging in 2D...', 'success');
+      showToast('Re-arranging portrait wall...', 'success');
     } else {
       autoArrange();
     }
-  });
-  document.getElementById('toggle-dim-btn').addEventListener('click', (e) => {
-    is3D = !is3D;
-    e.currentTarget.textContent = is3D ? '3D' : '2D';
-    const container = document.getElementById('tree-canvas');
-    if (graph && graph._destructor) graph._destructor();
-    if (container) container.innerHTML = '';
-    graph = null;
-    if (graph) {
-      graph.zoomToFit(400);
-    }
-    else renderGraph();
-    setTimeout(() => graph?.zoomToFit(400), 250);
   });
   document.getElementById('close-detail-btn').addEventListener('click', () => selectPerson(null));
 
@@ -913,8 +886,8 @@ async function init() {
     if (match) {
       selectPerson(match.id);
       if (graph) {
-        if (is3D) graph.cameraPosition({ x: match.x, y: -match.y, z: 220 }, { x: match.x, y: -match.y, z: 0 }, 500);
-        else { graph.centerAt(match.x, match.y, 400); graph.zoom(2.5, 400); }
+        graph.centerAt(match.x, match.y, 400);
+        graph.zoom(2.5, 400);
       }
     }
   });
