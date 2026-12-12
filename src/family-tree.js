@@ -407,7 +407,7 @@ function renderGraph() {
       const minY = Math.min(topLeft.y, botRight.y);
       const maxY = Math.max(topLeft.y, botRight.y);
 
-      const tile = 90;
+      const tile = globalScale < 0.35 ? 240 : globalScale < 0.7 ? 140 : 90;
       const startX = Math.floor(minX / tile) * tile;
       const startY = Math.floor(minY / tile) * tile;
 
