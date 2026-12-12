@@ -1,8 +1,60 @@
-import ForceGraph from 'force-graph';
-import * as THREE from 'three';
 import { showToast } from './toast.js';
 
 const STORAGE_KEY = 'family-tree-data-v1';
+
+const FRAME_W = 84;
+const FRAME_H = 104;
+const SPOUSE_GAP = 34;
+const SIBLING_GAP = 44;
+const GEN_GAP = 165;
+
+const container = document.getElementById('tree-3d');
+const canvas = document.createElement('canvas');
+canvas.style.width = '100%';
+canvas.style.height = '100%';
+canvas.style.display = 'block';
+canvas.style.touchAction = 'none';
+container.innerHTML = '';
+container.appendChild(canvas);
+const ctx = canvas.getContext('2d');
+
+let nodes = [];
+let edges = [];
+let selectedId = null;
+let mainPersonId = '';
+let visibleNodeIds = null;
+let linkFromId = null;
+let autosaveTimer = null;
+
+// Camera state (world -> screen: sx = (wx - camX) * camZoom + vw/2)
+let camX = 0;
+let camY = 0;
+let camZoom = 1;
+
+// Interaction state
+let isPanning = false;
+let draggedNode = null;
+let dragMoved = false;
+let lastPointer = { x: 0, y: 0 };
+let hoverNodeId = null;
+
+const avatarCache = new Map();
+function getAvatarImage(url) {
+  if (!url) return null;
+  let entry = avatarCache.get(url);
+  if (!entry) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    entry = { img, loaded: false };
+    img.onload = () => {
+      entry.loaded = true;
+      draw();
+    };
+    img.src = url;
+    avatarCache.set(url, entry);
+  }
+  return entry;
+}
 
 function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -13,939 +65,786 @@ function fileToDataUrl(file) {
   });
 }
 
-const container = document.getElementById('tree-3d');
-
-let nodes = [];
-let edges = [];
-let contacts = [];
-let selectedId = null;
-let mainPersonId = '';
-let visibleNodeIds = null;
-let highlightEdgeIds = new Set();
-let collapsedIds = new Set();
-let linkFromId = null;
-
-let graph = null;
-let autosaveTimer = null;
+function getInitials(name) {
+  const parts = (name || '?').trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
 
 function markDirty() {
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
-    saveTree().catch((err) => showToast(`Autosave failed: ${err.message}`, 'error'));
-  }, 800);
+    saveTree();
+  }, 500);
 }
 
-function computeAncestry(rootId) {
-  highlightEdgeIds = new Set();
-  if (!rootId) return;
-  const visited = new Set([rootId]);
-  const queue = [rootId];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    edges.forEach((e) => {
-      if (e.relation === 'parent' && e.to === cur) {
-        highlightEdgeIds.add(e.id);
-        if (!visited.has(e.from)) {
-          visited.add(e.from);
-          queue.push(e.from);
-        }
-      }
-    });
-  }
+function saveTree() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: 'Family Tree', nodes, edges }));
 }
 
-function computeVisibleTree(rootId) {
-  if (!rootId) {
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = container.clientWidth || window.innerWidth;
+  const h = container.clientHeight || window.innerHeight - 60;
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  draw();
+}
+
+function screenToWorld(sx, sy) {
+  const w = container.clientWidth || window.innerWidth;
+  const h = container.clientHeight || window.innerHeight - 60;
+  return {
+    x: (sx - w / 2) / camZoom + camX,
+    y: (sy - h / 2) / camZoom + camY,
+  };
+}
+
+function getVisibleNodes() {
+  if (!visibleNodeIds) return nodes;
+  return nodes.filter((n) => visibleNodeIds.has(n.id));
+}
+
+function computeFamilyFilter(personId) {
+  if (!personId) {
     visibleNodeIds = null;
     return;
   }
-  const vis = new Set([rootId]);
-  const upQueue = [rootId];
-  const upVisited = new Set([rootId]);
-  while (upQueue.length > 0) {
-    const cur = upQueue.shift();
+  const fam = new Set([personId]);
+  const queue = [personId];
+  while (queue.length > 0) {
+    const cur = queue.shift();
     edges.forEach((e) => {
-      if (e.relation === 'parent' && e.to === cur) {
-        vis.add(e.from);
-        if (!upVisited.has(e.from)) {
-          upVisited.add(e.from);
-          upQueue.push(e.from);
-        }
-        if (cur === rootId) {
-          edges.forEach((e2) => {
-            if (e2.relation === 'parent' && e2.from === e.from) vis.add(e2.to);
-          });
-        }
+      if (e.from === cur && !fam.has(e.to)) {
+        fam.add(e.to);
+        queue.push(e.to);
+      }
+      if (e.to === cur && !fam.has(e.from)) {
+        fam.add(e.from);
+        queue.push(e.from);
       }
     });
   }
-  const downQueue = [rootId];
-  const downVisited = new Set([rootId]);
-  while (downQueue.length > 0) {
-    const cur = downQueue.shift();
-    edges.forEach((e) => {
-      if (e.relation === 'parent' && e.from === cur) {
-        vis.add(e.to);
-        if (!downVisited.has(e.to)) {
-          downVisited.add(e.to);
-          downQueue.push(e.to);
-        }
-      }
-    });
-  }
-  visibleNodeIds = vis;
+  visibleNodeIds = fam;
 }
 
-// Assign each connected family branch its own Z-depth plane so families never collapse together
-function computeFamilyDepths(visNodes) {
-  const adj = new Map(visNodes.map((n) => [n.id, []]));
+function autoArrange(fit = true) {
+  const vis = getVisibleNodes();
+  if (!vis.length) {
+    draw();
+    return;
+  }
+  const visSet = new Set(vis.map((n) => n.id));
+  const nodeMap = new Map(vis.map((n) => [n.id, n]));
+
+  // Build adjacency for generations
+  const parentsOf = new Map();
+  const childrenOf = new Map();
+  const spousesOf = new Map();
+  vis.forEach((n) => {
+    parentsOf.set(n.id, []);
+    childrenOf.set(n.id, []);
+    spousesOf.set(n.id, []);
+  });
+
   edges.forEach((e) => {
-    if (adj.has(e.from) && adj.has(e.to)) {
-      adj.get(e.from).push(e.to);
-      adj.get(e.to).push(e.from);
+    if (!visSet.has(e.from) || !visSet.has(e.to)) return;
+    if (e.relation === 'parent') {
+      childrenOf.get(e.from).push(e.to);
+      parentsOf.get(e.to).push(e.from);
+    } else if (e.relation === 'spouse') {
+      spousesOf.get(e.from).push(e.to);
+      spousesOf.get(e.to).push(e.from);
     }
   });
-  const branchOf = new Map();
-  let bIdx = 0;
-  visNodes.forEach((n) => {
-    if (branchOf.has(n.id)) return;
-    const q = [n.id];
-    branchOf.set(n.id, bIdx);
-    while (q.length > 0) {
-      const cur = q.shift();
-      (adj.get(cur) || []).forEach((nxt) => {
-        if (!branchOf.has(nxt)) {
-          branchOf.set(nxt, bIdx);
-          q.push(nxt);
-        }
-      });
-    }
-    bIdx++;
+
+  // Assign generations
+  const gen = new Map();
+  const roots = vis.filter((n) => parentsOf.get(n.id).length === 0);
+  const queue = roots.map((r) => r.id);
+  roots.forEach((r) => gen.set(r.id, 0));
+
+  let guard = 0;
+  while (queue.length > 0 && guard++ < 5000) {
+    const id = queue.shift();
+    const g = gen.get(id) ?? 0;
+    spousesOf.get(id).forEach((spId) => {
+      if (!gen.has(spId)) {
+        gen.set(spId, g);
+        queue.push(spId);
+      }
+    });
+    childrenOf.get(id).forEach((cId) => {
+      const nextG = g + 1;
+      if (!gen.has(cId) || gen.get(cId) < nextG) {
+        gen.set(cId, nextG);
+        queue.push(cId);
+      }
+    });
+  }
+  vis.forEach((n) => {
+    if (!gen.has(n.id)) gen.set(n.id, 0);
   });
-  return branchOf;
+
+  // Group by generation
+  const byGen = new Map();
+  vis.forEach((n) => {
+    const g = gen.get(n.id);
+    if (!byGen.has(g)) byGen.set(g, []);
+    byGen.get(g).push(n);
+  });
+
+  const sortedGens = Array.from(byGen.keys()).sort((a, b) => a - b);
+  sortedGens.forEach((g) => {
+    const row = byGen.get(g);
+    const placed = new Set();
+    const units = [];
+
+    row.forEach((n) => {
+      if (placed.has(n.id)) return;
+      const spId = spousesOf.get(n.id).find((sid) => !placed.has(sid) && gen.get(sid) === g);
+      if (spId && nodeMap.has(spId)) {
+        const sp = nodeMap.get(spId);
+        // Put husband on left, wife on right
+        const pair = n.gender === 'female' && sp.gender !== 'female' ? [sp, n] : [n, sp];
+        units.push(pair);
+        placed.add(n.id);
+        placed.add(spId);
+      } else {
+        units.push([n]);
+        placed.add(n.id);
+      }
+    });
+
+    // Compute total width of this generation row
+    let totalW = 0;
+    units.forEach((u, idx) => {
+      totalW += u.length === 2 ? FRAME_W * 2 + SPOUSE_GAP : FRAME_W;
+      if (idx < units.length - 1) totalW += SIBLING_GAP;
+    });
+
+    let curX = -totalW / 2;
+    const y = g * GEN_GAP;
+    units.forEach((u) => {
+      if (u.length === 2) {
+        u[0].x = Math.round(curX + FRAME_W / 2);
+        u[0].y = Math.round(y);
+        u[1].x = Math.round(curX + FRAME_W + SPOUSE_GAP + FRAME_W / 2);
+        u[1].y = Math.round(y);
+        curX += FRAME_W * 2 + SPOUSE_GAP + SIBLING_GAP;
+      } else {
+        u[0].x = Math.round(curX + FRAME_W / 2);
+        u[0].y = Math.round(y);
+        curX += FRAME_W + SIBLING_GAP;
+      }
+    });
+  });
+
+  markDirty();
+  if (fit) fitView();
+  else draw();
 }
 
-function makeBubbleTexture(n) {
-  const w = 128;
-  const h = 152;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-  const isFemale = n.gender === 'female';
+function fitView() {
+  const vis = getVisibleNodes();
+  if (!vis.length) {
+    camX = 0;
+    camY = 0;
+    camZoom = 1;
+    draw();
+    return;
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  vis.forEach((n) => {
+    const x = n.x ?? 0;
+    const y = n.y ?? 0;
+    minX = Math.min(minX, x - FRAME_W / 2);
+    maxX = Math.max(maxX, x + FRAME_W / 2);
+    minY = Math.min(minY, y - FRAME_H / 2);
+    maxY = Math.max(maxY, y + FRAME_H / 2 + 24);
+  });
+  const w = container.clientWidth || window.innerWidth;
+  const h = container.clientHeight || window.innerHeight - 60;
+  const pad = 80;
+  const bw = Math.max(100, maxX - minX + pad * 2);
+  const bh = Math.max(100, maxY - minY + pad * 2);
+  camZoom = Math.max(0.2, Math.min(1.5, Math.min(w / bw, h / bh)));
+  camX = (minX + maxX) / 2;
+  camY = (minY + maxY) / 2;
+  draw();
+}
+
+function drawInfinityWall(w, h, lightMode) {
+  ctx.fillStyle = lightMode ? '#ebd9b4' : '#16100c';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(camZoom, camZoom);
+  ctx.translate(-camX, -camY);
+
+  const halfW = w / (2 * camZoom);
+  const halfH = h / (2 * camZoom);
+  const tile = camZoom < 0.35 ? 240 : camZoom < 0.7 ? 140 : 90;
+  const startX = Math.floor((camX - halfW) / tile) * tile;
+  const endX = camX + halfW + tile;
+  const startY = Math.floor((camY - halfH) / tile) * tile;
+  const endY = camY + halfH + tile;
+
+  ctx.strokeStyle = lightMode ? 'rgba(139, 98, 42, 0.12)' : 'rgba(212, 175, 55, 0.08)';
+  ctx.lineWidth = Math.max(0.6, 1 / camZoom);
+  ctx.beginPath();
+  for (let x = startX; x <= endX; x += tile) {
+    for (let y = startY; y <= endY; y += tile) {
+      ctx.moveTo(x + tile / 2, y);
+      ctx.lineTo(x + tile, y + tile / 2);
+      ctx.lineTo(x + tile / 2, y + tile);
+      ctx.lineTo(x, y + tile / 2);
+      ctx.closePath();
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawArrowHead(x, y, angle, size, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-size, -size * 0.55);
+  ctx.lineTo(-size, size * 0.55);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFrame(n, lightMode) {
+  const x = (n.x ?? 0) - FRAME_W / 2;
+  const y = (n.y ?? 0) - FRAME_H / 2;
   const isSel = n.id === selectedId;
-  const isLight = document.documentElement.classList.contains('light-mode');
+  const isHover = n.id === hoverNodeId;
+  const isFemale = n.gender === 'female';
+
+  ctx.save();
+
+  // Wall shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.beginPath();
+  ctx.roundRect(x + 4, y + 5, FRAME_W, FRAME_H, 6);
+  ctx.fill();
+
+  // Selection / hover magical glow
+  if (isSel || isHover) {
+    ctx.shadowColor = isSel ? '#f59e0b' : '#d4af37';
+    ctx.shadowBlur = isSel ? 18 : 10;
+  }
 
   // Outer gilded gold frame
   ctx.fillStyle = isSel ? '#f59e0b' : '#b48a3e';
-  ctx.fillRect(0, 0, w, h);
+  ctx.beginPath();
+  ctx.roundRect(x, y, FRAME_W, FRAME_H, 6);
+  ctx.fill();
+  ctx.shadowBlur = 0;
 
-  // Inner wood/parchment mat
-  const mat = 10;
-  ctx.fillStyle = isLight ? '#f5ead1' : '#2d1e15';
-  ctx.fillRect(mat, mat, w - mat * 2, h - mat * 2);
+  // Inner mat
+  const mat = 5;
+  ctx.fillStyle = lightMode ? '#f5ead1' : '#2b1d14';
+  ctx.fillRect(x + mat, y + mat, FRAME_W - mat * 2, FRAME_H - mat * 2);
 
   // Portrait area
-  const pad = 16;
-  const pw = w - pad * 2;
-  const ph = h - pad * 2;
-  ctx.fillStyle = isFemale ? '#5c1919' : '#1b2e4b';
-  ctx.fillRect(pad, pad, pw, ph);
+  const pad = 8;
+  const px = x + pad;
+  const py = y + pad;
+  const pw = FRAME_W - pad * 2;
+  const ph = FRAME_H - pad * 2;
 
-  // Serif initials
-  ctx.font = '700 44px Georgia, "Times New Roman", serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f3e5c0';
-  ctx.fillText(getInitials(n.name), w / 2, h / 2 + 2);
+  ctx.fillStyle = isFemale ? '#5c1919' : '#1b2e4b';
+  ctx.fillRect(px, py, pw, ph);
+
+  const av = getAvatarImage(n.avatar_url);
+  if (av && av.loaded) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px, py, pw, ph);
+    ctx.clip();
+    ctx.drawImage(av.img, px, py, pw, ph);
+    ctx.restore();
+  } else {
+    ctx.font = `700 ${Math.round(pw * 0.42)}px "Cinzel", Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f3e5c0';
+    ctx.fillText(getInitials(n.name), n.x, n.y);
+  }
 
   // Inner gold trim
   ctx.strokeStyle = isSel ? '#fbbf24' : '#d4af37';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(pad, pad, pw, ph);
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(px, py, pw, ph);
 
-  const tex = new THREE.CanvasTexture(c);
-  if (n.avatar_url) {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(pad, pad, pw, ph);
-      ctx.clip();
-      ctx.drawImage(img, pad, pad, pw, ph);
-      ctx.restore();
-      ctx.strokeStyle = isSel ? '#fbbf24' : '#d4af37';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(pad, pad, pw, ph);
-      tex.needsUpdate = true;
-    };
-    img.src = n.avatar_url;
-  }
-  return tex;
+  // Ornate corner flourishes
+  const fl = 8;
+  ctx.strokeStyle = isSel ? '#fef08a' : '#e5c158';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(x + 2, y + fl); ctx.lineTo(x + 2, y + 2); ctx.lineTo(x + fl, y + 2);
+  ctx.moveTo(x + FRAME_W - fl, y + 2); ctx.lineTo(x + FRAME_W - 2, y + 2); ctx.lineTo(x + FRAME_W - 2, y + fl);
+  ctx.moveTo(x + 2, y + FRAME_H - fl); ctx.lineTo(x + 2, y + FRAME_H - 2); ctx.lineTo(x + fl, y + FRAME_H - 2);
+  ctx.moveTo(x + FRAME_W - fl, y + FRAME_H - 2); ctx.lineTo(x + FRAME_W - 2, y + FRAME_H - 2); ctx.lineTo(x + FRAME_W - 2, y + FRAME_H - fl);
+  ctx.stroke();
+
+  // Gender crest
+  const bx = x + FRAME_W - 4;
+  const by = y + 4;
+  ctx.beginPath();
+  ctx.arc(bx, by, 7, 0, Math.PI * 2);
+  ctx.fillStyle = isFemale ? '#991b1b' : '#1e3a5f';
+  ctx.fill();
+  ctx.strokeStyle = '#d4af37';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.font = 'bold 9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f3e5c0';
+  ctx.fillText(isFemale ? '♀' : '♂', bx, by + 0.5);
+
+  // Brass nameplate below frame
+  const label = (n.name || 'Unnamed').trim();
+  const shortLabel = label.length > 14 ? `${label.slice(0, 13)}…` : label;
+  ctx.font = '600 12px "Cinzel", Georgia, serif';
+  const tw = ctx.measureText(shortLabel).width;
+  const pillW = Math.max(tw + 14, FRAME_W);
+  const pillH = 20;
+  const pillX = n.x - pillW / 2;
+  const pillY = y + FRAME_H + 6;
+
+  ctx.fillStyle = isSel ? '#78350f' : lightMode ? '#f3e5c2' : '#261a12';
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#b48a3e';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = isSel ? '#fef3c7' : lightMode ? '#2c1e16' : '#f3e5c0';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(shortLabel, n.x, pillY + pillH / 2 + 0.5);
+
+  ctx.restore();
 }
 
-function makeLabelSprite(text) {
-  const c = document.createElement('canvas');
-  c.width = 320;
-  c.height = 54;
-  const ctx = c.getContext('2d');
-  const isLight = document.documentElement.classList.contains('light-mode');
-  if (text) {
-    ctx.fillStyle = isLight ? '#efe1be' : '#2c2017';
-    ctx.fillRect(16, 4, 288, 46);
-    ctx.strokeStyle = '#b48a3e';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(16, 4, 288, 46);
-    ctx.fillStyle = isLight ? '#2c1e16' : '#f3e5c0';
-    ctx.font = '600 22px Georgia, "Times New Roman", serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, 160, 27);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(48, 8, 1);
-  sprite.position.set(0, -15, 0);
-  return sprite;
-}
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width / dpr;
+  const h = canvas.height / dpr;
+  const lightMode = document.documentElement.classList.contains('light-mode');
 
-const avatarImageCache = new Map();
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  drawInfinityWall(w, h, lightMode);
 
-function get2DAvatarImage(url) {
-  if (!url) return null;
-  if (avatarImageCache.has(url)) return avatarImageCache.get(url);
-  const entry = { img: new Image(), loaded: false };
-  entry.img.crossOrigin = 'anonymous';
-  entry.img.onload = () => {
-    entry.loaded = true;
-    if (graph) graph.refresh();
-  };
-  entry.img.src = url;
-  avatarImageCache.set(url, entry);
-  return entry;
-}
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(camZoom, camZoom);
+  ctx.translate(-camX, -camY);
 
-function getInitials(name) {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0].charAt(0).toUpperCase();
-  return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
-}
+  const vis = getVisibleNodes();
+  const visMap = new Map(vis.map((n) => [n.id, n]));
 
-function getRelationToSelected(nodeId) {
-  if (!selectedId || nodeId === selectedId) return null;
-  for (const e of edges) {
-    if (e.relation === 'spouse' && ((e.from === selectedId && e.to === nodeId) || (e.to === selectedId && e.from === nodeId))) {
-      return 'Spouse';
+  const lineColor = lightMode ? '#6b3e1b' : '#d4af37';
+  const spouseColor = lightMode ? '#991b1b' : '#e5c158';
+
+  // 1. Draw spouse horizontal bars & collect marriage midpoints
+  const unionMidpoints = new Map();
+  edges.forEach((e) => {
+    if (e.relation !== 'spouse') return;
+    const a = visMap.get(e.from);
+    const b = visMap.get(e.to);
+    if (!a || !b) return;
+    const left = (a.x ?? 0) <= (b.x ?? 0) ? a : b;
+    const right = left === a ? b : a;
+    const x1 = (left.x ?? 0) + FRAME_W / 2;
+    const y1 = left.y ?? 0;
+    const x2 = (right.x ?? 0) - FRAME_W / 2;
+    const y2 = right.y ?? 0;
+
+    ctx.strokeStyle = spouseColor;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+
+    const key = [a.id, b.id].sort().join('_');
+    unionMidpoints.set(key, { x: (x1 + x2) / 2, y: (y1 + y2) / 2 });
+  });
+
+  // 2. Group parent edges by child so two parents share one arrow from their marriage bar midpoint
+  const parentsByChild = new Map();
+  edges.forEach((e) => {
+    if (e.relation !== 'parent') return;
+    if (!visMap.has(e.from) || !visMap.has(e.to)) return;
+    if (!parentsByChild.has(e.to)) parentsByChild.set(e.to, []);
+    parentsByChild.get(e.to).push(e.from);
+  });
+
+  parentsByChild.forEach((pIds, childId) => {
+    const child = visMap.get(childId);
+    if (!child) return;
+    const tx = child.x ?? 0;
+    const ty = (child.y ?? 0) - FRAME_H / 2;
+
+    let sx, sy;
+    if (pIds.length === 2) {
+      const key = [...pIds].sort().join('_');
+      const mid = unionMidpoints.get(key);
+      if (mid) {
+        sx = mid.x;
+        sy = mid.y;
+      } else {
+        const p1 = visMap.get(pIds[0]);
+        const p2 = visMap.get(pIds[1]);
+        sx = ((p1.x ?? 0) + (p2.x ?? 0)) / 2;
+        sy = ((p1.y ?? 0) + (p2.y ?? 0)) / 2 + FRAME_H / 2;
+      }
+    } else {
+      const p = visMap.get(pIds[0]);
+      sx = p.x ?? 0;
+      sy = (p.y ?? 0) + FRAME_H / 2;
     }
-    if (e.relation === 'parent' && e.from === nodeId && e.to === selectedId) {
-      return 'Parent';
-    }
-    if (e.relation === 'parent' && e.from === selectedId && e.to === nodeId) {
-      return 'Child';
+
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    const midY = sy + (ty - sy) * 0.5;
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(sx, midY, tx, midY, tx, ty - 4);
+    ctx.stroke();
+    drawArrowHead(tx, ty, Math.PI / 2, 8, lineColor);
+  });
+
+  // 3. Draw photo frames
+  vis.forEach((n) => drawFrame(n, lightMode));
+
+  ctx.restore();
+  ctx.restore();
+}
+
+function hitTestNode(wx, wy) {
+  const vis = getVisibleNodes();
+  for (let i = vis.length - 1; i >= 0; i--) {
+    const n = vis[i];
+    const x = (n.x ?? 0) - FRAME_W / 2;
+    const y = (n.y ?? 0) - FRAME_H / 2;
+    if (wx >= x && wx <= x + FRAME_W && wy >= y && wy <= y + FRAME_H + 26) {
+      return n;
     }
   }
   return null;
 }
 
-function getDirectRelatives(nodeId) {
-  const rels = new Set();
-  for (const e of edges) {
-    if (e.from === nodeId) rels.add(e.to);
-    else if (e.to === nodeId) rels.add(e.from);
-  }
-  return [...rels];
-}
+// Pointer events for Pan, Drag, and Click
+canvas.addEventListener('pointerdown', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const { x: wx, y: wy } = screenToWorld(sx, sy);
+  const hit = hitTestNode(wx, wy);
 
-function hasHiddenRelatives(nodeId, visibleSet) {
-  if (!visibleSet) return false;
-  for (const relId of getDirectRelatives(nodeId)) {
-    if (!visibleSet.has(relId)) return true;
-  }
-  return false;
-}
+  dragMoved = false;
+  lastPointer = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
 
-function revealDirectRelatives(nodeId) {
-  let changed = false;
-  if (collapsedIds.has(nodeId)) {
-    collapsedIds.delete(nodeId);
-    changed = true;
-  }
-  const rels = getDirectRelatives(nodeId);
-  if (visibleNodeIds) {
-    for (const relId of rels) {
-      if (!visibleNodeIds.has(relId)) {
-        visibleNodeIds.add(relId);
-        changed = true;
-      }
-    }
-  }
-  if (changed) renderGraph();
-  return changed;
-}
-
-function renderGraph() {
-  const isLight = document.documentElement.classList.contains('light-mode');
-  const bg = isLight ? '#d8cab2' : '#211813';
-
-  // Hide descendants of collapsed nodes
-  const hiddenByCollapse = new Set();
-  collapsedIds.forEach((cid) => {
-    const q = [cid];
-    while (q.length > 0) {
-      const cur = q.shift();
-      edges.forEach((e) => {
-        if (e.relation === 'parent' && e.from === cur && !hiddenByCollapse.has(e.to)) {
-          hiddenByCollapse.add(e.to);
-          q.push(e.to);
-        }
-      });
-    }
-  });
-
-  const visibleNodes = (visibleNodeIds ? nodes.filter((n) => visibleNodeIds.has(n.id)) : nodes).filter(
-    (n) => !hiddenByCollapse.has(n.id)
-  );
-  const nodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
-
-  const displayNodes = visibleNodes.map((n) => {
-    const { x, y, z, fx, fy, fz, ...rest } = n;
-    return rest;
-  });
-  const displayLinks = [];
-
-  const parentsByChild = new Map();
-  edges.forEach((e) => {
-    if (!nodeMap.has(e.from) || !nodeMap.has(e.to)) return;
-    if (e.relation === 'parent') {
-      if (!parentsByChild.has(e.to)) parentsByChild.set(e.to, []);
-      parentsByChild.get(e.to).push(e);
-    } else {
-      displayLinks.push({ id: e.id, source: e.from, target: e.to, relation: e.relation });
-    }
-  });
-
-  const unionNodes = new Map();
-  parentsByChild.forEach((pEdges, childId) => {
-    if (pEdges.length === 2) {
-      const p1 = nodeMap.get(pEdges[0].from);
-      const p2 = nodeMap.get(pEdges[1].from);
-      if (p1 && p2) {
-        const uId = `union_${[p1.id, p2.id].sort().join('_')}`;
-        if (!unionNodes.has(uId)) {
-          unionNodes.set(uId, true);
-          displayNodes.push({
-            id: uId,
-            isUnion: true,
-            name: '',
-            p1Id: p1.id,
-            p2Id: p2.id,
-          });
-          displayLinks.push({ id: pEdges[0].id, source: p1.id, target: uId, relation: 'union', origIds: pEdges.map((x) => x.id) });
-          displayLinks.push({ id: pEdges[1].id, source: p2.id, target: uId, relation: 'union', origIds: pEdges.map((x) => x.id) });
-        }
-        displayLinks.push({ id: `${uId}_${childId}`, source: uId, target: childId, relation: 'parent', origIds: pEdges.map((x) => x.id) });
-        return;
-      }
-    }
-    pEdges.forEach((e) => {
-      displayLinks.push({ id: e.id, source: e.from, target: e.to, relation: 'parent' });
-    });
-  });
-
-  if (!graph) {
-    const getLinkColor = (l) => {
-      const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
-      if (isHi) return '#d97706';
-      if (selectedId) {
-        return l.relation === 'spouse' || l.relation === 'union'
-          ? (isLight ? 'rgba(153, 27, 27, 0.14)' : 'rgba(212, 175, 55, 0.12)')
-          : (isLight ? 'rgba(92, 64, 51, 0.10)' : 'rgba(212, 175, 55, 0.08)');
-      }
-      return l.relation === 'spouse' || l.relation === 'union'
-        ? (isLight ? 'rgba(153, 27, 27, 0.55)' : 'rgba(212, 175, 55, 0.55)')
-        : (isLight ? 'rgba(92, 64, 51, 0.42)' : 'rgba(212, 175, 55, 0.35)');
-    };
-    const getLinkWidth = (l) => {
-      const isHi = highlightEdgeIds.has(l.id) || (l.origIds && l.origIds.some((id) => highlightEdgeIds.has(id)));
-      return isHi ? 2.5 : 1;
-    };
-    const handleNodeClick = (n) => {
-      if (n.isUnion) return;
-      if (linkFromId && linkFromId !== n.id) {
-        const p1 = nodes.find((x) => x.id === linkFromId);
-        const choice = prompt(
-          `Link "${p1?.name || 'Person 1'}" to "${n.name || 'Person 2'}":\nType: parent, child, or spouse`,
-          'parent'
-        );
-        if (choice) {
-          const rel = choice.trim().toLowerCase();
-          if (rel === 'parent') edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'parent' });
-          else if (rel === 'child') edges.push({ id: `e_${Date.now()}`, from: n.id, to: linkFromId, relation: 'parent' });
-          else if (rel === 'spouse') edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'spouse' });
-          markDirty();
-          renderGraph();
-        }
-        linkFromId = null;
-        return;
-      }
-      revealDirectRelatives(n.id);
-      selectPerson(n.id);
-    };
-
-    const drawInfinityWall = (ctx, globalScale) => {
-      const lightMode = document.documentElement.classList.contains('light-mode');
-      const inv = ctx.getTransform().inverse();
-      const w = ctx.canvas.width;
-      const h = ctx.canvas.height;
-      const topLeft = inv.transformPoint(new DOMPoint(0, 0));
-      const botRight = inv.transformPoint(new DOMPoint(w, h));
-      const minX = Math.min(topLeft.x, botRight.x);
-      const maxX = Math.max(topLeft.x, botRight.x);
-      const minY = Math.min(topLeft.y, botRight.y);
-      const maxY = Math.max(topLeft.y, botRight.y);
-
-      const tile = globalScale < 0.35 ? 240 : globalScale < 0.7 ? 140 : 90;
-      const startX = Math.floor(minX / tile) * tile;
-      const startY = Math.floor(minY / tile) * tile;
-
-      ctx.save();
-      // Subtle Hogwarts stone / damask diamond pattern on the infinite wall
-      ctx.strokeStyle = lightMode ? 'rgba(139, 98, 42, 0.11)' : 'rgba(212, 175, 55, 0.08)';
-      ctx.lineWidth = Math.max(0.5, 0.8 / globalScale);
-
-      ctx.beginPath();
-      for (let x = startX; x <= maxX + tile; x += tile) {
-        for (let y = startY; y <= maxY + tile; y += tile) {
-          // Diamond damask motif
-          ctx.moveTo(x + tile / 2, y);
-          ctx.lineTo(x + tile, y + tile / 2);
-          ctx.lineTo(x + tile / 2, y + tile);
-          ctx.lineTo(x, y + tile / 2);
-          ctx.closePath();
-        }
-      }
-      ctx.stroke();
-
-      // Subtle corner dots at diamond intersections
-      ctx.fillStyle = lightMode ? 'rgba(139, 98, 42, 0.16)' : 'rgba(212, 175, 55, 0.14)';
-      for (let x = startX; x <= maxX + tile; x += tile) {
-        for (let y = startY; y <= maxY + tile; y += tile) {
-          ctx.fillRect(x - 1, y - 1, 2, 2);
-        }
-      }
-      ctx.restore();
-    };
-
-    graph = ForceGraph()(container)
-      .backgroundColor(bg)
-      .width(container.clientWidth || window.innerWidth - 260)
-      .height(container.clientHeight || window.innerHeight - 60)
-      .enableNodeDrag(true)
-      .enableZoomInteraction(true)
-      .enablePanInteraction(true)
-      .minZoom(0.15)
-      .maxZoom(8)
-      .onRenderFramePre((ctx, globalScale) => drawInfinityWall(ctx, globalScale))
-      .nodePointerAreaPaint((n, color, ctx) => {
-        if (n.isUnion) return;
-        ctx.fillStyle = color;
-        ctx.fillRect(n.x - 18, n.y - 22, 36, 44);
-      })
-      .nodeCanvasObject((n, ctx, globalScale) => {
-          const lightMode = document.documentElement.classList.contains('light-mode');
-          if (n.isUnion) {
-            ctx.beginPath();
-            ctx.arc(n.x, n.y, 2.2, 0, 2 * Math.PI);
-            ctx.fillStyle = lightMode ? '#991b1b' : '#d4af37';
-            ctx.fill();
-            return;
-          }
-          const fw = 36;
-          const fh = 44;
-          const x0 = n.x - fw / 2;
-          const y0 = n.y - fh / 2;
-          const isFemale = n.gender === 'female';
-          const isSel = n.id === selectedId;
-          const relLabel = getRelationToSelected(n.id);
-          const isRelated = isSel || !!relLabel || edges.some((e) => highlightEdgeIds.has(e.id) && (e.from === n.id || e.to === n.id));
-          const dimmed = Boolean(selectedId && !isRelated);
-
-          ctx.save();
-          ctx.globalAlpha = dimmed ? 0.22 : 1;
-
-          // Wall shadow behind photo frame
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-          ctx.beginPath();
-          ctx.roundRect(x0 + 1.5, y0 + 2, fw, fh, 2);
-          ctx.fill();
-
-          // Outer gilded gold frame
-          ctx.fillStyle = isSel ? '#f59e0b' : '#b48a3e';
-          ctx.beginPath();
-          ctx.roundRect(x0, y0, fw, fh, 2);
-          ctx.fill();
-
-          // Inner dark wood / cream mat
-          const mat = 2.2;
-          ctx.fillStyle = lightMode ? '#f5ead1' : '#2d1e15';
-          ctx.fillRect(x0 + mat, y0 + mat, fw - mat * 2, fh - mat * 2);
-
-          // Portrait area
-          const pad = 3.2;
-          const px = x0 + pad;
-          const py = y0 + pad;
-          const pw = fw - pad * 2;
-          const ph = fh - pad * 2;
-
-          ctx.fillStyle = isFemale ? '#5c1919' : '#1b2e4b';
-          ctx.fillRect(px, py, pw, ph);
-
-          const avEntry = get2DAvatarImage(n.avatar_url);
-          if (avEntry && avEntry.loaded) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(px, py, pw, ph);
-            ctx.clip();
-            ctx.drawImage(avEntry.img, px, py, pw, ph);
-            ctx.restore();
-          } else {
-            ctx.font = `700 ${Math.round(pw * 0.55)}px Georgia, "Times New Roman", serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#f3e5c0';
-            ctx.fillText(getInitials(n.name), n.x, n.y + 0.5);
-          }
-
-          // Inner gold trim around portrait
-          ctx.strokeStyle = isSel ? '#fbbf24' : '#d4af37';
-          ctx.lineWidth = 0.6;
-          ctx.strokeRect(px, py, pw, ph);
-
-          // Ornate Harry Potter corner flourishes on the frame
-          const fl = 3.5;
-          ctx.strokeStyle = isSel ? '#fef08a' : '#e5c158';
-          ctx.lineWidth = 0.9;
-          ctx.beginPath();
-          // Top-left
-          ctx.moveTo(x0 + 1, y0 + fl); ctx.lineTo(x0 + 1, y0 + 1); ctx.lineTo(x0 + fl, y0 + 1);
-          // Top-right
-          ctx.moveTo(x0 + fw - fl, y0 + 1); ctx.lineTo(x0 + fw - 1, y0 + 1); ctx.lineTo(x0 + fw - 1, y0 + fl);
-          // Bottom-left
-          ctx.moveTo(x0 + 1, y0 + fh - fl); ctx.lineTo(x0 + 1, y0 + fh - 1); ctx.lineTo(x0 + fl, y0 + fh - 1);
-          // Bottom-right
-          ctx.moveTo(x0 + fw - fl, y0 + fh - 1); ctx.lineTo(x0 + fw - 1, y0 + fh - 1); ctx.lineTo(x0 + fw - 1, y0 + fh - fl);
-          ctx.stroke();
-
-          // Small gender crest at top-right of frame
-          const br = 2.8;
-          const bx = x0 + fw - 1.5;
-          const by = y0 + 1.5;
-          ctx.beginPath();
-          ctx.arc(bx, by, br, 0, 2 * Math.PI);
-          ctx.fillStyle = isFemale ? '#991b1b' : '#1e3a5f';
-          ctx.fill();
-          ctx.lineWidth = 0.5;
-          ctx.strokeStyle = '#d4af37';
-          ctx.stroke();
-          ctx.font = `bold ${Math.round(br * 1.4)}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#f3e5c0';
-          ctx.fillText(isFemale ? '♀' : '♂', bx, by + 0.2);
-
-          // Gold '+' expand badge at bottom-right if this person has hidden relatives
-          if (hasHiddenRelatives(n.id, nodeMap)) {
-            const er = 3.2;
-            const ex = x0 + fw - 1.5;
-            const ey = y0 + fh - 1.5;
-            ctx.beginPath();
-            ctx.arc(ex, ey, er, 0, 2 * Math.PI);
-            ctx.fillStyle = '#d97706';
-            ctx.fill();
-            ctx.lineWidth = 0.6;
-            ctx.strokeStyle = '#fef3c7';
-            ctx.stroke();
-            ctx.font = `bold ${Math.round(er * 1.5)}px sans-serif`;
-            ctx.fillStyle = '#fef3c7';
-            ctx.fillText('+', ex, ey + 0.2);
-          }
-
-          // Brass nameplate below the frame (only when a name is present)
-          const rawLabel = (n.name || '').trim();
-          const shortLabel = rawLabel.length > 14 ? `${rawLabel.slice(0, 13)}…` : rawLabel;
-          const text = rawLabel ? (collapsedIds.has(n.id) ? `${shortLabel} ▸` : shortLabel) : '';
-          const fontSize = 6.5;
-          const padY = 1.8;
-          const pillH = fontSize + padY * 2;
-          const pillY = y0 + fh + 2.5;
-
-          if (text) {
-            ctx.font = `600 ${fontSize}px Georgia, "Times New Roman", serif`;
-            const textWidth = ctx.measureText(text).width;
-            const padX = 3.5;
-            const pillW = Math.max(textWidth + padX * 2, fw);
-
-            ctx.fillStyle = isSel ? '#78350f' : lightMode ? '#efe1be' : '#2c2017';
-            ctx.beginPath();
-            ctx.roundRect(n.x - pillW / 2, pillY, pillW, pillH, 1.5);
-            ctx.fill();
-            ctx.lineWidth = isSel ? 0.9 : 0.6;
-            ctx.strokeStyle = isSel ? '#fbbf24' : '#b48a3e';
-            ctx.stroke();
-
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = isSel ? '#fef3c7' : lightMode ? '#2c1e16' : '#f3e5c0';
-            ctx.fillText(text, n.x, pillY + pillH / 2);
-          }
-
-          // Relationship badge when another person is selected
-          if (relLabel) {
-            const relFontSize = 5.5;
-            ctx.font = `italic 600 ${relFontSize}px Georgia, "Times New Roman", serif`;
-            ctx.fillStyle = '#fbbf24';
-            ctx.fillText(relLabel, n.x, pillY + pillH + 5);
-          }
-
-          ctx.restore();
-        })
-        .nodePointerAreaPaint((n, color, ctx) => {
-          ctx.fillStyle = color;
-          if (n.isUnion) {
-            ctx.beginPath();
-            ctx.arc(n.x, n.y, 5, 0, 2 * Math.PI);
-            ctx.fill();
-          } else {
-            ctx.fillRect(n.x - 20, n.y - 24, 40, 56);
-          }
-        })
-        .linkColor(getLinkColor)
-        .linkLineDash((l) => (l.relation === 'spouse' ? [4, 3] : null))
-        .linkCurvature(0)
-        .linkWidth(getLinkWidth)
-        .linkDirectionalArrowLength(0)
-        .linkDirectionalArrowRelPos(1)
-        .onNodeDragEnd((n) => {
-          n.fx = n.x;
-          n.fy = n.y;
-          const orig = nodes.find((x) => x.id === n.id);
-          if (orig) {
-            orig.x = Math.round(n.x);
-            orig.y = Math.round(n.y);
-            markDirty();
-          }
-        })
-        .onNodeClick(handleNodeClick)
-        .dagMode('td')
-        .dagLevelDistance(95)
-        .onDagError(() => false)
-        .onEngineTick(() => {
-          const data = graph.graphData();
-          const byId = new Map(data.nodes.map((n) => [n.id, n]));
-          data.nodes.forEach((n) => {
-            if (n.isUnion && n.p1Id && n.p2Id) {
-              const p1 = byId.get(n.p1Id);
-              const p2 = byId.get(n.p2Id);
-              if (p1 && p2 && p1.x != null && p2.x != null) {
-                n.x = (p1.x + p2.x) / 2;
-                n.y = (p1.y + p2.y) / 2;
-              }
-            }
-          });
-        });
-      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 48 : 90));
-      graph.d3Force('charge').strength(-320);
+  if (hit) {
+    draggedNode = hit;
   } else {
-    graph.backgroundColor(bg);
+    isPanning = true;
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+
+  if (draggedNode) {
+    const dx = (e.clientX - lastPointer.x) / camZoom;
+    const dy = (e.clientY - lastPointer.y) / camZoom;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragMoved = true;
+    draggedNode.x = (draggedNode.x ?? 0) + dx;
+    draggedNode.y = (draggedNode.y ?? 0) + dy;
+    lastPointer = { x: e.clientX, y: e.clientY };
+    draw();
+    return;
   }
 
-  graph.graphData({ nodes: displayNodes, links: displayLinks });
+  if (isPanning) {
+    const dx = (e.clientX - lastPointer.x) / camZoom;
+    const dy = (e.clientY - lastPointer.y) / camZoom;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragMoved = true;
+    camX -= dx;
+    camY -= dy;
+    lastPointer = { x: e.clientX, y: e.clientY };
+    draw();
+    return;
+  }
+
+  const { x: wx, y: wy } = screenToWorld(sx, sy);
+  const hit = hitTestNode(wx, wy);
+  const nextHover = hit ? hit.id : null;
+  if (nextHover !== hoverNodeId) {
+    hoverNodeId = nextHover;
+    canvas.style.cursor = hoverNodeId ? 'pointer' : 'grab';
+    draw();
+  }
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  if (canvas.hasPointerCapture(e.pointerId)) {
+    canvas.releasePointerCapture(e.pointerId);
+  }
+  if (draggedNode) {
+    if (dragMoved) {
+      draggedNode.x = Math.round(draggedNode.x);
+      draggedNode.y = Math.round(draggedNode.y);
+      markDirty();
+    } else {
+      handleNodeClick(draggedNode);
+    }
+  } else if (isPanning && !dragMoved) {
+    selectPerson(null);
+  }
+  draggedNode = null;
+  isPanning = false;
+});
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const before = screenToWorld(sx, sy);
+  const factor = e.deltaY < 0 ? 1.12 : 0.89;
+  camZoom = Math.max(0.15, Math.min(4, camZoom * factor));
+  const after = screenToWorld(sx, sy);
+  camX += before.x - after.x;
+  camY += before.y - after.y;
+  draw();
+}, { passive: false });
+
+function handleNodeClick(n) {
+  if (linkFromId) {
+    if (linkFromId === n.id) {
+      linkFromId = null;
+      showToast('Link cancelled', 'info');
+      return;
+    }
+    const rel = prompt('Relationship from selected person to this person? Type: child, parent, or spouse', 'child');
+    const r = (rel || '').trim().toLowerCase();
+    if (r === 'child') {
+      edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'parent' });
+    } else if (r === 'parent') {
+      edges.push({ id: `e_${Date.now()}`, from: n.id, to: linkFromId, relation: 'parent' });
+    } else if (r === 'spouse') {
+      edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'spouse' });
+    } else {
+      showToast('Invalid relation. Use child, parent, or spouse.', 'error');
+      linkFromId = null;
+      return;
+    }
+    linkFromId = null;
+    markDirty();
+    computeFamilyFilter(mainPersonId);
+    autoArrange(false);
+    selectPerson(n.id);
+    showToast('Linked!', 'success');
+    return;
+  }
+  selectPerson(n.id);
+}
+
+function populateMainPersonSelect() {
+  const sel = document.getElementById('main-person-select');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">All Families</option>';
+  nodes.forEach((n) => {
+    const opt = document.createElement('option');
+    opt.value = n.id;
+    opt.textContent = n.name || 'Unnamed';
+    sel.appendChild(opt);
+  });
+  sel.value = cur;
 }
 
 function selectPerson(id) {
   selectedId = id;
-  computeAncestry(id);
-  if (graph) {
-    graph.linkColor(graph.linkColor()).linkWidth(graph.linkWidth()).linkDirectionalParticles(graph.linkDirectionalParticles());
-  }
   const panel = document.getElementById('detail-panel');
-  const n = nodes.find((x) => x.id === id);
-  if (!n) {
+  if (!id) {
     panel.classList.remove('open');
+    draw();
     return;
   }
-
-  document.getElementById('p-avatar-url').value = n.avatar_url || '';
-  const avPrev = document.getElementById('p-avatar-preview');
-  avPrev.innerHTML = n.avatar_url
-    ? `<img src="${n.avatar_url}" style="width:100%;height:100%;object-fit:cover;" />`
-    : (n.name || '?').charAt(0).toUpperCase();
-  document.getElementById('p-name').value = n.name || '';
-  document.getElementById('p-gender').value = n.gender || 'male';
-  document.getElementById('p-birth').value = n.birth_date || '';
-  document.getElementById('p-wedding').value = n.wedding_date || '';
-  document.getElementById('p-phone').value = n.phone || '';
-  document.getElementById('p-email').value = n.email || '';
-  document.getElementById('p-notes').value = n.notes || '';
-
-  const relEl = document.getElementById('p-relations');
-  const parents = edges.filter((e) => e.to === id && e.relation === 'parent').map((e) => nodes.find((x) => x.id === e.from)).filter(Boolean);
-  const children = edges.filter((e) => e.from === id && e.relation === 'parent').map((e) => nodes.find((x) => x.id === e.to)).filter(Boolean);
-  const spouses = edges.filter((e) => (e.from === id || e.to === id) && e.relation === 'spouse').map((e) => nodes.find((x) => x.id === (e.from === id ? e.to : e.from))).filter(Boolean);
-
-  const chips = (arr, label) =>
-    arr.length
-      ? `<div style="margin-bottom:6px;"><span style="color:var(--text-secondary);">${label}:</span> ${arr.map((p) => `<span class="rel-chip" data-id="${p.id}">${p.name || '(Unnamed)'}</span>`).join('')}</div>`
-      : '';
-
-  relEl.innerHTML =
-    chips(parents, 'Parents') + chips(spouses, 'Spouse') + chips(children, 'Children') ||
-    '<span style="color:var(--text-secondary);">No relations yet.</span>';
-
-  relEl.querySelectorAll('.rel-chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      if (visibleNodeIds && !visibleNodeIds.has(chip.dataset.id)) {
-        const prev = new Set(visibleNodeIds);
-        computeVisibleTree(chip.dataset.id);
-        prev.forEach((pid) => visibleNodeIds.add(pid));
-        renderGraph();
-      }
-      selectPerson(chip.dataset.id);
-    });
-  });
+  const person = nodes.find((n) => n.id === id);
+  if (!person) return;
 
   panel.classList.add('open');
-}
+  document.getElementById('p-name').value = person.name || '';
+  document.getElementById('p-gender').value = person.gender || 'male';
+  document.getElementById('p-birth').value = person.birth_date || '';
+  document.getElementById('p-wedding').value = person.wedding_date || '';
+  document.getElementById('p-phone').value = person.phone || '';
+  document.getElementById('p-email').value = person.email || '';
+  document.getElementById('p-notes').value = person.notes || '';
+  document.getElementById('p-avatar-url').value = person.avatar_url || '';
 
-function autoArrange() {
-  const childrenOf = new Map();
-  const parentsOf = new Map();
-  const spousesOf = new Map();
-  nodes.forEach((n) => {
-    childrenOf.set(n.id, new Set());
-    parentsOf.set(n.id, new Set());
-    spousesOf.set(n.id, new Set());
-  });
+  const preview = document.getElementById('p-avatar-preview');
+  if (person.avatar_url) {
+    preview.innerHTML = `<img src="${person.avatar_url}" style="width:100%;height:100%;object-fit:cover;" />`;
+  } else {
+    preview.textContent = getInitials(person.name);
+  }
+
+  const relDiv = document.getElementById('p-relations');
+  relDiv.innerHTML = '';
   edges.forEach((e) => {
+    if (e.from !== id && e.to !== id) return;
+    const otherId = e.from === id ? e.to : e.from;
+    const other = nodes.find((x) => x.id === otherId);
+    if (!other) return;
+    let label = e.relation;
     if (e.relation === 'parent') {
-      childrenOf.get(e.from)?.add(e.to);
-      parentsOf.get(e.to)?.add(e.from);
+      label = e.from === id ? 'Child' : 'Parent';
     } else if (e.relation === 'spouse') {
-      spousesOf.get(e.from)?.add(e.to);
-      spousesOf.get(e.to)?.add(e.from);
+      label = 'Spouse';
     }
+    const chip = document.createElement('span');
+    chip.className = 'rel-chip';
+    chip.textContent = `${label}: ${other.name || 'Unnamed'} ×`;
+    chip.title = 'Click to remove relation';
+    chip.onclick = () => {
+      edges = edges.filter((x) => x.id !== e.id);
+      markDirty();
+      computeFamilyFilter(mainPersonId);
+      selectPerson(id);
+      draw();
+    };
+    relDiv.appendChild(chip);
   });
 
-  const COUPLE_GAP = 42;
-  const SIBLING_GAP = 60;
-  const ROW_GAP = 80;
-  const placed = new Set();
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  draw();
+}
 
-  // Subtree width calculation: a unit is (person + inline spouse without own parents)
-  function getInlineSpouse(id) {
-    for (const spId of spousesOf.get(id) || []) {
-      if ((parentsOf.get(spId)?.size || 0) === 0 && !placed.has(spId)) return spId;
-    }
-    return null;
+function addRelative(type) {
+  if (!selectedId) return;
+  const newId = `p_${Date.now()}`;
+  const newNode = {
+    id: newId,
+    name: type === 'spouse' ? 'Spouse' : type === 'parent' ? 'Parent' : 'Child',
+    gender: type === 'spouse' ? 'female' : 'male',
+  };
+  nodes.push(newNode);
+  if (type === 'child') {
+    edges.push({ id: `e_${Date.now()}`, from: selectedId, to: newId, relation: 'parent' });
+  } else if (type === 'parent') {
+    edges.push({ id: `e_${Date.now()}`, from: newId, to: selectedId, relation: 'parent' });
+  } else if (type === 'spouse') {
+    edges.push({ id: `e_${Date.now()}`, from: selectedId, to: newId, relation: 'spouse' });
   }
-
-  function getChildrenOfUnit(id, spId) {
-    const kids = new Set(childrenOf.get(id) || []);
-    if (spId) {
-      for (const k of childrenOf.get(spId) || []) kids.add(k);
-    }
-    return [...kids].filter((k) => !placed.has(k));
-  }
-
-  function measureSubtree(id, visited = new Set()) {
-    if (visited.has(id)) return 0;
-    visited.add(id);
-    const spId = getInlineSpouse(id);
-    if (spId) visited.add(spId);
-    const selfW = spId ? COUPLE_GAP + 40 : 40;
-    const kids = getChildrenOfUnit(id, spId).filter((k) => !visited.has(k));
-    if (kids.length === 0) return selfW;
-    let kidsW = 0;
-    kids.forEach((k, i) => {
-      kidsW += measureSubtree(k, visited) + (i > 0 ? SIBLING_GAP : 0);
-    });
-    return Math.max(selfW, kidsW);
-  }
-
-  function layoutSubtree(id, centerX, y, zOffset = 0) {
-    if (placed.has(id)) return;
-    placed.add(id);
-    const n = nodeMap.get(id);
-    const spId = getInlineSpouse(id);
-    if (spId) placed.add(spId);
-
-    if (spId) {
-      const sp = nodeMap.get(spId);
-      if (n) { n.x = Math.round(centerX - COUPLE_GAP / 2); n.y = Math.round(y); n.z = zOffset; }
-      if (sp) { sp.x = Math.round(centerX + COUPLE_GAP / 2); sp.y = Math.round(y); sp.z = zOffset; }
-    } else if (n) {
-      n.x = Math.round(centerX);
-      n.y = Math.round(y);
-      n.z = zOffset;
-    }
-
-    const kids = getChildrenOfUnit(id, spId);
-    if (kids.length === 0) return;
-
-    const widths = kids.map((k) => measureSubtree(k, new Set(placed)));
-    const totalW = widths.reduce((a, b) => a + b, 0) + (kids.length - 1) * SIBLING_GAP;
-    let curX = centerX - totalW / 2;
-    kids.forEach((k, i) => {
-      const w = widths[i];
-      layoutSubtree(k, curX + w / 2, y + ROW_GAP, zOffset);
-      curX += w + SIBLING_GAP;
-    });
-  }
-
-  // Start from roots (no parents)
-  const roots = nodes.filter((n) => (parentsOf.get(n.id)?.size || 0) === 0);
-  let nextX = 0;
-  roots.forEach((r) => {
-    if (placed.has(r.id)) return;
-    const w = measureSubtree(r.id, new Set(placed));
-    layoutSubtree(r.id, nextX + w / 2, 0, 0);
-    nextX += w + SIBLING_GAP * 1.5;
-  });
-
-  // Any remaining disconnected/cyclic nodes
-  nodes.forEach((n) => {
-    if (!placed.has(n.id)) {
-      layoutSubtree(n.id, nextX, 0, 0);
-      nextX += SIBLING_GAP;
-    }
-  });
-
+  populateMainPersonSelect();
+  computeFamilyFilter(mainPersonId);
+  autoArrange(false);
+  selectPerson(newId);
   markDirty();
-  renderGraph();
-  if (graph) graph.zoomToFit(500);
-  showToast('Tree arranged neatly!', 'success');
 }
 
-async function saveTree() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: 'Family Tree', nodes, edges }));
-  showToast('Saved locally', 'success');
-}
+function bindEvents() {
+  window.addEventListener('resize', resizeCanvas);
 
-async function init() {
-
-  window.addEventListener('resize', () => {
-    if (graph) {
-      graph.width(container.clientWidth || window.innerWidth - 260);
-      graph.height(container.clientHeight || window.innerHeight - 60);
-    }
-  });
-
-  if (typeof ResizeObserver !== 'undefined' && container) {
-    new ResizeObserver(() => {
-      if (graph && container.clientWidth && container.clientHeight) {
-        graph.width(container.clientWidth).height(container.clientHeight);
-      }
-    }).observe(container);
-  }
   document.getElementById('zoom-in-btn').addEventListener('click', () => {
-    if (!graph) return;
-    const cur = graph.zoom() || 1;
-    graph.zoom(Math.min(8, cur * 1.35), 180);
+    camZoom = Math.min(4, camZoom * 1.25);
+    draw();
   });
   document.getElementById('zoom-out-btn').addEventListener('click', () => {
-    if (!graph) return;
-    const cur = graph.zoom() || 1;
-    graph.zoom(Math.max(0.15, cur * 0.75), 180);
+    camZoom = Math.max(0.15, camZoom * 0.8);
+    draw();
   });
-  document.getElementById('fit-btn').addEventListener('click', () => {
-    if (graph) graph.zoomToFit(500);
-  });
+  document.getElementById('fit-btn').addEventListener('click', fitView);
   document.getElementById('arrange-btn').addEventListener('click', () => {
-    if (graph) {
-      nodes.forEach((n) => { delete n.fx; delete n.fy; delete n.fz; });
-      renderGraph();
-      graph.d3ReheatSimulation();
-      setTimeout(() => graph?.zoomToFit(500), 600);
-      showToast('Re-arranging portrait wall...', 'success');
-    } else {
-      autoArrange();
-    }
-  });
-  document.getElementById('close-detail-btn').addEventListener('click', () => selectPerson(null));
-
-  document.getElementById('mobile-main-person-btn').addEventListener('click', () => {
-    const sel = document.getElementById('main-person-select');
-    if (sel) { sel.focus(); sel.click(); }
+    autoArrange(true);
+    showToast('Portrait wall arranged!', 'success');
   });
 
   document.getElementById('main-person-select').addEventListener('change', (e) => {
     mainPersonId = e.target.value;
-    computeVisibleTree(mainPersonId);
-    renderGraph();
-    if (!mainPersonId) { selectPerson(null); if (graph) graph.zoomToFit(500); return; }
-    const match = nodes.find((n) => n.id === mainPersonId);
-    if (match) { selectPerson(match.id); if (graph) graph.zoomToFit(500); }
+    computeFamilyFilter(mainPersonId);
+    autoArrange(true);
+    if (mainPersonId) selectPerson(mainPersonId);
+    else selectPerson(null);
   });
 
   document.getElementById('tree-search').addEventListener('input', (e) => {
     const q = e.target.value.trim().toLowerCase();
     if (!q) return;
-    const match = nodes.find((n) => (n.name || '').toLowerCase().includes(q));
+    const match = getVisibleNodes().find((n) => (n.name || '').toLowerCase().includes(q));
     if (match) {
+      camX = match.x ?? 0;
+      camY = match.y ?? 0;
+      camZoom = 1.2;
       selectPerson(match.id);
-      if (graph) {
-        graph.centerAt(match.x, match.y, 400);
-        graph.zoom(2.5, 400);
-      }
     }
+  });
+
+  document.getElementById('add-root-btn').addEventListener('click', () => {
+    const newId = `p_${Date.now()}`;
+    nodes.push({ id: newId, name: 'New Person', gender: 'male', x: camX, y: camY });
+    populateMainPersonSelect();
+    computeFamilyFilter(mainPersonId);
+    selectPerson(newId);
+    markDirty();
+  });
+
+  document.getElementById('close-detail-btn').addEventListener('click', () => selectPerson(null));
+
+  document.getElementById('person-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!selectedId) return;
+    const p = nodes.find((n) => n.id === selectedId);
+    if (!p) return;
+    p.name = document.getElementById('p-name').value.trim();
+    p.gender = document.getElementById('p-gender').value;
+    p.birth_date = document.getElementById('p-birth').value;
+    p.wedding_date = document.getElementById('p-wedding').value;
+    p.phone = document.getElementById('p-phone').value;
+    p.email = document.getElementById('p-email').value;
+    p.notes = document.getElementById('p-notes').value;
+    p.avatar_url = document.getElementById('p-avatar-url').value;
+    populateMainPersonSelect();
+    markDirty();
+    draw();
+    showToast('Details updated', 'success');
   });
 
   document.getElementById('p-avatar-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    showToast('Loading picture...', 'info');
-    const url = await fileToDataUrl(file);
-    document.getElementById('p-avatar-url').value = url;
-    document.getElementById('p-avatar-preview').innerHTML = `<img src="${url}" style="width:100%;height:100%;object-fit:cover;" />`;
-    showToast('Picture loaded! Click Update Details.', 'success');
+    const dataUrl = await fileToDataUrl(file);
+    document.getElementById('p-avatar-url').value = dataUrl;
+    document.getElementById('p-avatar-preview').innerHTML = `<img src="${dataUrl}" style="width:100%;height:100%;object-fit:cover;" />`;
+    if (selectedId) {
+      const p = nodes.find((n) => n.id === selectedId);
+      if (p) {
+        p.avatar_url = dataUrl;
+        markDirty();
+        draw();
+      }
+    }
   });
-
-  document.getElementById('person-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const n = nodes.find((x) => x.id === selectedId);
-    if (!n) return;
-    n.avatar_url = document.getElementById('p-avatar-url').value;
-    n.name = document.getElementById('p-name').value.trim();
-    n.gender = document.getElementById('p-gender').value;
-    n.birth_date = document.getElementById('p-birth').value;
-    n.wedding_date = document.getElementById('p-wedding').value;
-    n.phone = document.getElementById('p-phone').value;
-    n.email = document.getElementById('p-email').value;
-    n.notes = document.getElementById('p-notes').value;
-    markDirty();
-    renderGraph();
-    selectPerson(n.id);
-  });
-
-  const addRelative = (relType) => {
-    const base = nodes.find((x) => x.id === selectedId);
-    if (!base) return;
-    const id = `p_${Date.now()}`;
-    const dx = relType === 'spouse' ? 180 : 0;
-    const dy = relType === 'child' ? 120 : relType === 'parent' ? -120 : 0;
-    nodes.push({ id, name: `New ${relType}`, gender: 'male', x: base.x + dx, y: base.y + dy });
-    if (visibleNodeIds) visibleNodeIds.add(id);
-    if (relType === 'child') edges.push({ id: `e_${Date.now()}`, from: base.id, to: id, relation: 'parent' });
-    if (relType === 'parent') edges.push({ id: `e_${Date.now()}`, from: id, to: base.id, relation: 'parent' });
-    if (relType === 'spouse') edges.push({ id: `e_${Date.now()}`, from: base.id, to: id, relation: 'spouse' });
-    markDirty();
-    renderGraph();
-    selectPerson(id);
-  };
 
   document.getElementById('add-child-btn').addEventListener('click', () => addRelative('child'));
   document.getElementById('add-spouse-btn').addEventListener('click', () => addRelative('spouse'));
@@ -954,129 +853,85 @@ async function init() {
   document.getElementById('link-person-btn').addEventListener('click', () => {
     if (!selectedId) return;
     linkFromId = selectedId;
-    showToast('Now click the target person in 3D to link!', 'info');
-  });
-
-  document.getElementById('toggle-collapse-btn').addEventListener('click', () => {
-    if (!selectedId) return;
-    if (collapsedIds.has(selectedId)) {
-      collapsedIds.delete(selectedId);
-    } else {
-      collapsedIds.add(selectedId);
-    }
-    renderGraph();
-  });
-
-  document.getElementById('expand-next-btn').addEventListener('click', () => {
-    if (!selectedId) return;
-    if (revealDirectRelatives(selectedId)) return;
-    const getChildren = (id) => edges.filter((e) => e.relation === 'parent' && e.from === id).map((e) => e.to);
-    const queue = [selectedId];
-    const visited = new Set([selectedId]);
-    let foundLevel = [];
-
-    // BFS to find the shallowest collapsed node(s) under selectedId
-    while (queue.length > 0 && foundLevel.length === 0) {
-      const levelSize = queue.length;
-      for (let i = 0; i < levelSize; i++) {
-        const cur = queue.shift();
-        if (collapsedIds.has(cur)) {
-          foundLevel.push(cur);
-        } else {
-          for (const childId of getChildren(cur)) {
-            if (!visited.has(childId)) {
-              visited.add(childId);
-              queue.push(childId);
-            }
-          }
-        }
-      }
-    }
-
-    if (foundLevel.length === 0) return;
-    for (const id of foundLevel) {
-      collapsedIds.delete(id);
-      for (const childId of getChildren(id)) {
-        if (getChildren(childId).length > 0) {
-          collapsedIds.add(childId);
-        }
-      }
-    }
-    renderGraph();
+    showToast('Click another portrait to link', 'info');
   });
 
   document.getElementById('delete-person-btn').addEventListener('click', () => {
-    nodes = nodes.filter((x) => x.id !== selectedId);
+    if (!selectedId) return;
+    nodes = nodes.filter((n) => n.id !== selectedId);
     edges = edges.filter((e) => e.from !== selectedId && e.to !== selectedId);
-    markDirty();
-    renderGraph();
+    selectedId = null;
+    populateMainPersonSelect();
+    computeFamilyFilter(mainPersonId);
     selectPerson(null);
-  });
-
-  document.getElementById('themeToggle')?.addEventListener('click', () => {
-    const isLight = document.documentElement.classList.toggle('light-mode');
-    localStorage.setItem('financescope-theme', isLight ? 'light' : 'dark');
-    renderGraph();
-  });
-
-  document.getElementById('add-root-btn')?.addEventListener('click', () => {
-    const id = 'p_' + Date.now();
-    nodes.push({ id, name: 'New Person', gender: 'male', x: 0, y: 0, z: 0 });
     markDirty();
-    renderGraph();
-    selectPerson(id);
+    draw();
   });
 
-  document.getElementById('export-btn')?.addEventListener('click', () => {
+  document.getElementById('export-btn').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify({ name: 'Family Tree', nodes, edges }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'family-tree.json';
     a.click();
-    URL.revokeObjectURL(a.href);
-    showToast('Exported family-tree.json', 'success');
   });
 
-  document.getElementById('import-file')?.addEventListener('change', async (e) => {
+  document.getElementById('import-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text());
-      nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
-      edges = Array.isArray(parsed.edges) ? parsed.edges : [];
+      const data = JSON.parse(await file.text());
+      nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      edges = Array.isArray(data.edges) ? data.edges : [];
+      populateMainPersonSelect();
+      computeFamilyFilter('');
+      autoArrange(true);
       markDirty();
-      renderGraph();
-      if (graph) graph.zoomToFit(400);
-      showToast('Imported family tree!', 'success');
-    } catch (err) {
+      showToast('Imported family tree', 'success');
+    } catch {
       showToast('Invalid JSON file', 'error');
     }
-    e.target.value = '';
   });
 
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const isLight = document.documentElement.classList.toggle('light-mode');
+    localStorage.setItem('financescope-theme', isLight ? 'light' : 'dark');
+    draw();
+  });
+}
+
+function init() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const data = JSON.parse(raw);
-      nodes = data.nodes || [];
-      edges = data.edges || [];
-    } else {
-      const res = await fetch('/default-tree.json');
-      const data = res.ok ? await res.json() : { nodes: [], edges: [] };
-      nodes = data.nodes || [];
-      edges = data.edges || [];
+      nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      edges = Array.isArray(data.edges) ? data.edges : [];
     }
-    const mainSel = document.getElementById('main-person-select');
-    if (mainSel) {
-      const named = nodes.filter((n) => (n.name || '').trim()).sort((a, b) => a.name.localeCompare(b.name));
-      mainSel.innerHTML = '<option value="">All</option>' + named.map((n) => `<option value="${n.id}">${n.name}</option>`).join('');
-    }
-    renderGraph();
-    if (graph) graph.zoomToFit(400);
-  } catch (err) {
-    console.error('Failed to load family tree:', err);
-    showToast(`Load failed: ${err.message}`, 'error');
+  } catch (e) {
+    console.error('Failed to load family tree:', e);
   }
+
+  if (nodes.length === 0) {
+    nodes = [
+      { id: 'h1', name: 'Husband', gender: 'male' },
+      { id: 'w1', name: 'Wife', gender: 'female' },
+      { id: 's1', name: 'Son', gender: 'male' },
+      { id: 'd1', name: 'Daughter', gender: 'female' },
+    ];
+    edges = [
+      { id: 'e1', from: 'h1', to: 'w1', relation: 'spouse' },
+      { id: 'e2', from: 'h1', to: 's1', relation: 'parent' },
+      { id: 'e3', from: 'w1', to: 's1', relation: 'parent' },
+      { id: 'e4', from: 'h1', to: 'd1', relation: 'parent' },
+      { id: 'e5', from: 'w1', to: 'd1', relation: 'parent' },
+    ];
+  }
+
+  populateMainPersonSelect();
+  bindEvents();
+  resizeCanvas();
+  autoArrange(true);
 }
 
 init();
