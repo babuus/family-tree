@@ -311,9 +311,7 @@ function renderGraph() {
   );
   const nodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
 
-  const displayNodes = visibleNodes.map((n) =>
-    !is3D && n.x != null && n.y != null ? { ...n, fx: n.x, fy: n.y } : { ...n }
-  );
+  const displayNodes = visibleNodes.map((n) => ({ ...n }));
   const displayLinks = [];
 
   const parentsByChild = new Map();
@@ -584,8 +582,8 @@ function renderGraph() {
           }
         })
         .onNodeClick(handleNodeClick);
-      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 28 : 48));
-      graph.d3Force('charge').strength(-75);
+      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 35 : 75));
+      graph.d3Force('charge').strength(-200);
     } else {
       graph = ForceGraph3D()(container)
         .backgroundColor(bg)
@@ -859,7 +857,17 @@ async function init() {
   document.getElementById('fit-btn').addEventListener('click', () => {
     if (graph) graph.zoomToFit(500);
   });
-  document.getElementById('arrange-btn').addEventListener('click', autoArrange);
+  document.getElementById('arrange-btn').addEventListener('click', () => {
+    if (!is3D && graph) {
+      nodes.forEach((n) => { delete n.fx; delete n.fy; delete n.fz; });
+      renderGraph();
+      graph.d3ReheatSimulation();
+      setTimeout(() => graph?.zoomToFit(500), 600);
+      showToast('Re-arranging in 2D...', 'success');
+    } else {
+      autoArrange();
+    }
+  });
   document.getElementById('toggle-dim-btn').addEventListener('click', (e) => {
     is3D = !is3D;
     e.currentTarget.textContent = is3D ? '3D' : '2D';
@@ -867,7 +875,9 @@ async function init() {
     if (graph && graph._destructor) graph._destructor();
     if (container) container.innerHTML = '';
     graph = null;
-    if (!is3D) autoArrange();
+    if (graph) {
+      graph.zoomToFit(400);
+    }
     else renderGraph();
     setTimeout(() => graph?.zoomToFit(400), 250);
   });
