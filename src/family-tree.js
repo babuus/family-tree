@@ -581,12 +581,9 @@ function renderGraph() {
             markDirty();
           }
         })
-        .onNodeClick(handleNodeClick)
-        .dagMode('radialout')
-        .dagLevelDistance(45)
-        .onDagError(() => false);
-      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 20 : 40));
-      graph.d3Force('charge').strength(-60);
+        .onNodeClick(handleNodeClick);
+      graph.d3Force('link').distance((l) => (l.relation === 'spouse' || l.relation === 'union' ? 28 : 55));
+      graph.d3Force('charge').strength(-120);
     } else {
       graph = ForceGraph3D()(container)
         .backgroundColor(bg)
