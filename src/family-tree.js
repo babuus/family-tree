@@ -1057,15 +1057,10 @@ async function init() {
       nodes = data.nodes || [];
       edges = data.edges || [];
     } else {
-      nodes = [
-        { id: 'p1', name: 'Grandparent', gender: 'male', x: 0, y: 80, z: 0 },
-        { id: 'p2', name: 'Parent', gender: 'female', x: 0, y: 0, z: 0 },
-        { id: 'p3', name: 'Child', gender: 'male', x: 0, y: -80, z: 0 },
-      ];
-      edges = [
-        { id: 'e1', from: 'p1', to: 'p2', relation: 'parent' },
-        { id: 'e2', from: 'p2', to: 'p3', relation: 'parent' },
-      ];
+      const res = await fetch('/default-tree.json');
+      const data = res.ok ? await res.json() : { nodes: [], edges: [] };
+      nodes = data.nodes || [];
+      edges = data.edges || [];
     }
     const mainSel = document.getElementById('main-person-select');
     if (mainSel) {
