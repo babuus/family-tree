@@ -444,7 +444,16 @@ function renderGraph() {
       .width(container.clientWidth || window.innerWidth - 260)
       .height(container.clientHeight || window.innerHeight - 60)
       .enableNodeDrag(true)
+      .enableZoomInteraction(true)
+      .enablePanInteraction(true)
+      .minZoom(0.15)
+      .maxZoom(8)
       .onRenderFramePre((ctx, globalScale) => drawInfinityWall(ctx, globalScale))
+      .nodePointerAreaPaint((n, color, ctx) => {
+        if (n.isUnion) return;
+        ctx.fillStyle = color;
+        ctx.fillRect(n.x - 18, n.y - 22, 36, 44);
+      })
       .nodeCanvasObject((n, ctx, globalScale) => {
           const lightMode = document.documentElement.classList.contains('light-mode');
           if (n.isUnion) {
