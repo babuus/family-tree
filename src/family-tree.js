@@ -844,11 +844,13 @@ async function init() {
   }
   document.getElementById('zoom-in-btn').addEventListener('click', () => {
     if (!graph) return;
-    graph.zoom(graph.zoom() * 1.35, 300);
+    const cur = graph.zoom() || 1;
+    graph.zoom(Math.min(8, cur * 1.35), 180);
   });
   document.getElementById('zoom-out-btn').addEventListener('click', () => {
     if (!graph) return;
-    graph.zoom(graph.zoom() * 0.75, 300);
+    const cur = graph.zoom() || 1;
+    graph.zoom(Math.max(0.15, cur * 0.75), 180);
   });
   document.getElementById('fit-btn').addEventListener('click', () => {
     if (graph) graph.zoomToFit(500);
