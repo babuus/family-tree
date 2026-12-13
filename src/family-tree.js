@@ -164,6 +164,44 @@ function computeFamilyFilter(personId) {
   visibleNodeIds = fam;
 }
 
+function getHiddenConnections(personId) {
+  if (!visibleNodeIds) return { parents: false, children: false, spouses: false };
+  let parents = false;
+  let children = false;
+  let spouses = false;
+  edges.forEach((e) => {
+    if (e.relation === 'parent') {
+      if (e.to === personId && !visibleNodeIds.has(e.from)) parents = true;
+      if (e.from === personId && !visibleNodeIds.has(e.to)) children = true;
+    } else if (e.relation === 'spouse') {
+      if (e.from === personId && !visibleNodeIds.has(e.to)) spouses = true;
+      if (e.to === personId && !visibleNodeIds.has(e.from)) spouses = true;
+    }
+  });
+  return { parents, children, spouses };
+}
+
+function expandPersonConnections(personId) {
+  if (!personId || !visibleNodeIds) return;
+  let added = 0;
+  edges.forEach((e) => {
+    if (e.from === personId && !visibleNodeIds.has(e.to)) {
+      visibleNodeIds.add(e.to);
+      added++;
+    }
+    if (e.to === personId && !visibleNodeIds.has(e.from)) {
+      visibleNodeIds.add(e.from);
+      added++;
+    }
+  });
+  if (added > 0) {
+    autoArrange(true);
+    showToast(`Revealed ${added} more connection${added > 1 ? 's' : ''}`, 'success');
+  } else {
+    showToast('No further hidden connections', 'info');
+  }
+}
+
 function autoArrange(fit = true) {
   const vis = getVisibleNodes();
   if (!vis.length) {
@@ -558,8 +596,41 @@ function draw() {
     drawArrowHead(tx, ty, Math.PI / 2, 8, lineColor);
   });
 
-  // 3. Draw photo frames
-  vis.forEach((n) => drawFrame(n, lightMode));
+  // 3. Draw photo frames & half-line stubs for hidden connections
+  vis.forEach((n) => {
+    drawFrame(n, lightMode);
+    if (visibleNodeIds) {
+      const hid = getHiddenConnections(n.id);
+      const stubLen = 24;
+      const drawStub = (x1, y1, x2, y2) => {
+        ctx.save();
+        ctx.strokeStyle = spouseColor;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(x2, y2, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#d97706';
+        ctx.fill();
+        ctx.strokeStyle = '#fef3c7';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillStyle = '#fef3c7';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+', x2, y2 + 0.5);
+        ctx.restore();
+      };
+      if (hid.parents) drawStub(n.x, n.y - FRAME_H / 2, n.x, n.y - FRAME_H / 2 - stubLen);
+      if (hid.children) drawStub(n.x, n.y + FRAME_H / 2 + 26, n.x, n.y + FRAME_H / 2 + 26 + stubLen);
+      if (hid.spouses) drawStub(n.x + FRAME_W / 2, n.y, n.x + FRAME_W / 2 + stubLen, n.y);
+    }
+  });
 
   ctx.restore();
   ctx.restore();
@@ -885,6 +956,15 @@ function bindEvents() {
     linkFromId = selectedId;
     showToast('Click another portrait to link', 'info');
   });
+
+  const expandBtn = document.getElementById('expand-next-btn');
+  if (expandBtn) {
+    expandBtn.textContent = 'Show More';
+    expandBtn.addEventListener('click', () => {
+      if (!selectedId) return;
+      expandPersonConnections(selectedId);
+    });
+  }
 
   document.getElementById('delete-person-btn').addEventListener('click', () => {
     if (!selectedId) return;
