@@ -111,20 +111,56 @@ function computeFamilyFilter(personId) {
     return;
   }
   const fam = new Set([personId]);
-  const queue = [personId];
-  while (queue.length > 0) {
-    const cur = queue.shift();
+
+  // 1. Walk upward to all ancestors (parents, grandparents, ...)
+  const upQueue = [personId];
+  const ancestors = new Set([personId]);
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift();
     edges.forEach((e) => {
-      if (e.from === cur && !fam.has(e.to)) {
-        fam.add(e.to);
-        queue.push(e.to);
-      }
-      if (e.to === cur && !fam.has(e.from)) {
+      if (e.relation === 'parent' && e.to === cur && !ancestors.has(e.from)) {
+        ancestors.add(e.from);
         fam.add(e.from);
-        queue.push(e.from);
+        upQueue.push(e.from);
       }
     });
   }
+
+  // 2. Include direct siblings (other children of personId's parents)
+  const directParents = edges.filter((e) => e.relation === 'parent' && e.to === personId).map((e) => e.from);
+  directParents.forEach((pid) => {
+    edges.forEach((e) => {
+      if (e.relation === 'parent' && e.from === pid) {
+        fam.add(e.to);
+      }
+    });
+  });
+
+  // 3. Walk downward from personId to all descendants (children, grandchildren, ...)
+  const downQueue = [personId];
+  const descendants = new Set([personId]);
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift();
+    edges.forEach((e) => {
+      if (e.relation === 'parent' && e.from === cur && !descendants.has(e.to)) {
+        descendants.add(e.to);
+        fam.add(e.to);
+        downQueue.push(e.to);
+      }
+    });
+  }
+
+  // 4. Include spouses of everyone in the direct family (e.g. Nandhini's husband, parents' spouses, children's spouses)
+  const coreIds = Array.from(fam);
+  coreIds.forEach((id) => {
+    edges.forEach((e) => {
+      if (e.relation === 'spouse') {
+        if (e.from === id) fam.add(e.to);
+        if (e.to === id) fam.add(e.from);
+      }
+    });
+  });
+
   visibleNodeIds = fam;
 }
 
