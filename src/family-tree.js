@@ -209,14 +209,18 @@ function autoArrange(fit = true) {
     });
   }
 
-  // Start from roots (people with no parents)
-  const roots = vis.filter((n) => parentsOf.get(n.id).length === 0);
+  // Start from true top-level roots: neither they nor their spouse have parents
+  const isTrueRoot = (n) => {
+    if (parentsOf.get(n.id).length > 0) return false;
+    return !spousesOf.get(n.id).some((spId) => parentsOf.get(spId).length > 0);
+  };
+  const roots = vis.filter(isTrueRoot);
   const forest = [];
   roots.forEach((r) => {
     const t = buildSubtree(r.id);
     if (t) forest.push(t);
   });
-  // Catch any remaining nodes (e.g. cycles)
+  // Catch any remaining nodes (e.g. cycles or disconnected)
   vis.forEach((n) => {
     const t = buildSubtree(n.id);
     if (t) forest.push(t);
