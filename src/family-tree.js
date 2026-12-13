@@ -636,6 +636,25 @@ function draw() {
   ctx.restore();
 }
 
+function hitTestPlusBadge(wx, wy) {
+  if (!visibleNodeIds) return null;
+  const vis = getVisibleNodes();
+  const stubLen = 24;
+  const r = 11;
+  for (let i = vis.length - 1; i >= 0; i--) {
+    const n = vis[i];
+    const hid = getHiddenConnections(n.id);
+    const pts = [];
+    if (hid.parents) pts.push([n.x, n.y - FRAME_H / 2 - stubLen]);
+    if (hid.children) pts.push([n.x, n.y + FRAME_H / 2 + 26 + stubLen]);
+    if (hid.spouses) pts.push([n.x + FRAME_W / 2 + stubLen, n.y]);
+    for (const [bx, by] of pts) {
+      if (Math.hypot(wx - bx, wy - by) <= r) return n;
+    }
+  }
+  return null;
+}
+
 function hitTestNode(wx, wy) {
   const vis = getVisibleNodes();
   for (let i = vis.length - 1; i >= 0; i--) {
@@ -655,6 +674,13 @@ canvas.addEventListener('pointerdown', (e) => {
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
   const { x: wx, y: wy } = screenToWorld(sx, sy);
+
+  const plusHit = hitTestPlusBadge(wx, wy);
+  if (plusHit) {
+    expandPersonConnections(plusHit.id);
+    return;
+  }
+
   const hit = hitTestNode(wx, wy);
 
   dragMoved = false;
