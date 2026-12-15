@@ -245,17 +245,27 @@ function autoArrange(fit = true) {
 
   const visited = new Set();
 
-  // Build a family unit [primary, spouse?] and its children's subtrees
+  // Build a family unit [spouses..., primary, spouses...] and its children's subtrees
   function buildSubtree(personId) {
     if (visited.has(personId)) return null;
     visited.add(personId);
     const person = nodeMap.get(personId);
-    const spId = spousesOf.get(personId).find((id) => !visited.has(id));
+    const spIds = spousesOf.get(personId).filter((id) => !visited.has(id) && nodeMap.has(id));
     let pair = [person];
-    if (spId && nodeMap.has(spId)) {
-      visited.add(spId);
-      const sp = nodeMap.get(spId);
+    if (spIds.length === 1) {
+      const sp = nodeMap.get(spIds[0]);
+      visited.add(sp.id);
       pair = person.gender === 'female' && sp.gender !== 'female' ? [sp, person] : [person, sp];
+    } else if (spIds.length >= 2) {
+      const leftSpouses = [];
+      const rightSpouses = [];
+      spIds.forEach((id, idx) => {
+        const sp = nodeMap.get(id);
+        visited.add(sp.id);
+        if (idx % 2 === 0) leftSpouses.unshift(sp);
+        else rightSpouses.push(sp);
+      });
+      pair = [...leftSpouses, person, ...rightSpouses];
     }
 
     const childIds = new Set();
@@ -269,7 +279,7 @@ function autoArrange(fit = true) {
       if (sub) childTrees.push(sub);
     });
 
-    const pairW = pair.length === 2 ? FRAME_W * 2 + SPOUSE_GAP : FRAME_W;
+    const pairW = pair.length * FRAME_W + Math.max(0, pair.length - 1) * SPOUSE_GAP;
     const childrenW = childTrees.reduce((sum, c) => sum + c.width, 0) + Math.max(0, childTrees.length - 1) * SIBLING_GAP;
     const width = Math.max(pairW, childrenW);
 
@@ -277,15 +287,11 @@ function autoArrange(fit = true) {
   }
 
   function layoutSubtree(tree, centerX, y) {
-    if (tree.pair.length === 2) {
-      tree.pair[0].x = Math.round(centerX - (FRAME_W + SPOUSE_GAP) / 2);
-      tree.pair[0].y = Math.round(y);
-      tree.pair[1].x = Math.round(centerX + (FRAME_W + SPOUSE_GAP) / 2);
-      tree.pair[1].y = Math.round(y);
-    } else {
-      tree.pair[0].x = Math.round(centerX);
-      tree.pair[0].y = Math.round(y);
-    }
+    const startX = centerX - tree.pairW / 2 + FRAME_W / 2;
+    tree.pair.forEach((member, i) => {
+      member.x = Math.round(startX + i * (FRAME_W + SPOUSE_GAP));
+      member.y = Math.round(y);
+    });
 
     let curX = centerX - tree.childrenW / 2;
     tree.childTrees.forEach((child) => {
@@ -540,7 +546,16 @@ function draw() {
   const spouseColor = lightMode ? '#991b1b' : '#e5c158';
 
   // 1. Draw spouse horizontal bars & collect marriage midpoints
+  const spouseCount = new Map();
+  edges.forEach((e) => {
+    if (e.relation !== 'spouse') return;
+    if (!visMap.has(e.from) || !visMap.has(e.to)) return;
+    spouseCount.set(e.from, (spouseCount.get(e.from) || 0) + 1);
+    spouseCount.set(e.to, (spouseCount.get(e.to) || 0) + 1);
+  });
+
   const unionMidpoints = new Map();
+  let archIndex = 0;
   edges.forEach((e) => {
     if (e.relation !== 'spouse') return;
     const a = visMap.get(e.from);
@@ -548,20 +563,64 @@ function draw() {
     if (!a || !b) return;
     const left = (a.x ?? 0) <= (b.x ?? 0) ? a : b;
     const right = left === a ? b : a;
-    const x1 = (left.x ?? 0) + FRAME_W / 2;
-    const y1 = left.y ?? 0;
-    const x2 = (right.x ?? 0) - FRAME_W / 2;
-    const y2 = right.y ?? 0;
+    const isMulti = (spouseCount.get(a.id) || 0) > 1 || (spouseCount.get(b.id) || 0) > 1;
+    const isNonAdjacent = Math.abs((right.x ?? 0) - (left.x ?? 0)) > FRAME_W + SPOUSE_GAP + 24;
 
     ctx.strokeStyle = spouseColor;
     ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
+
+    let midX, midY;
+    if (isNonAdjacent) {
+      const archY = Math.min(left.y ?? 0, right.y ?? 0) - FRAME_H / 2 - 14 - archIndex * 14;
+      archIndex++;
+      const lx = left.x ?? 0;
+      const ly = (left.y ?? 0) - FRAME_H / 2;
+      const rx = right.x ?? 0;
+      const ry = (right.y ?? 0) - FRAME_H / 2;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx, archY);
+      ctx.lineTo(rx, archY);
+      ctx.lineTo(rx, ry);
+      ctx.stroke();
+      midX = (lx + rx) / 2;
+      midY = archY;
+    } else {
+      const x1 = (left.x ?? 0) + FRAME_W / 2;
+      const y1 = left.y ?? 0;
+      const x2 = (right.x ?? 0) - FRAME_W / 2;
+      const y2 = right.y ?? 0;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      midX = (x1 + x2) / 2;
+      midY = (y1 + y2) / 2;
+    }
+
+    if (isMulti) {
+      const label = (a.gender === 'female' || b.gender === 'female') ? 'Wife' : 'Spouse';
+      ctx.save();
+      ctx.font = 'bold 10px Georgia, serif';
+      const tw = ctx.measureText(label).width;
+      const pw = tw + 10;
+      const ph = 16;
+      ctx.fillStyle = lightMode ? '#f8eed4' : '#241913';
+      ctx.strokeStyle = spouseColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(midX - pw / 2, midY - ph / 2, pw, ph, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = spouseColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, midX, midY + 0.5);
+      ctx.restore();
+    }
 
     const key = [a.id, b.id].sort().join('_');
-    unionMidpoints.set(key, { x: (x1 + x2) / 2, y: (y1 + y2) / 2 });
+    unionMidpoints.set(key, { x: midX, y: midY });
   });
 
   // 2. Group parent edges by child so two parents share one arrow from their marriage bar midpoint
