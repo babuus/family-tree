@@ -78,8 +78,20 @@ function markDirty() {
   }, 500);
 }
 
-function saveTree() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: 'Family Tree', nodes, edges }));
+const API_URL = 'https://5zvxmd24gf2sqsx67prq2pd66e0lodov.lambda-url.ap-south-1.on.aws/?tree_id=default';
+
+async function saveTree() {
+  const payload = { name: 'Family Tree', nodes, edges };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  try {
+    await fetch(API_URL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (e) {
+    console.error('Failed to sync tree to DB:', e);
+  }
 }
 
 function resizeCanvas() {
@@ -1212,14 +1224,30 @@ function bindEvents() {
 
 async function init() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const data = JSON.parse(raw);
+    const res = await fetch(API_URL);
+    if (res.ok) {
+      const data = await res.json();
       nodes = Array.isArray(data.nodes) ? data.nodes : [];
       edges = Array.isArray(data.edges) ? data.edges : [];
+      if (nodes.length > 0) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ name: 'Family Tree', nodes, edges }));
+      }
     }
   } catch (e) {
-    console.error('Failed to load family tree:', e);
+    console.error('Failed to load from DB:', e);
+  }
+
+  if (nodes.length === 0) {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw);
+        nodes = Array.isArray(data.nodes) ? data.nodes : [];
+        edges = Array.isArray(data.edges) ? data.edges : [];
+      }
+    } catch (e) {
+      console.error('Failed to load family tree:', e);
+    }
   }
 
   if (nodes.length === 0) {
