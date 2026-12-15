@@ -1427,14 +1427,12 @@ async function render3DSpace() {
   const visNodes = getVisibleNodes();
   const visIds = new Set(visNodes.map((n) => n.id));
 
-  const gNodes = visNodes.map((n, idx) => ({
+  const gNodes = visNodes.map((n) => ({
     id: n.id,
     name: n.name || 'Unnamed',
     gender: n.gender || 'other',
     avatar: n.avatar || '',
-    fx: (n.x ?? 0) * 0.52,
-    fy: -(n.y ?? 0) * 0.52,
-    fz: (idx % 3 - 1) * 18,
+    fy: -(n.y ?? 0) * 0.45,
     raw: n,
   }));
 
@@ -1554,10 +1552,12 @@ async function render3DSpace() {
     graph3D.backgroundColor(bgColor);
   }
 
+  graph3D.d3Force('link')?.distance(55);
+  graph3D.d3Force('charge')?.strength(-140);
   graph3D.width(container3D.clientWidth || window.innerWidth);
   graph3D.height(container3D.clientHeight || window.innerHeight - 60);
   graph3D.graphData({ nodes: gNodes, links: gLinks });
-  setTimeout(() => graph3D?.zoomToFit(400, 60), 150);
+  setTimeout(() => graph3D?.zoomToFit(500, 60), 600);
 }
 
 const viewModeBtn = document.getElementById('view-mode-btn');
