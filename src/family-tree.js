@@ -1423,17 +1423,18 @@ async function render3DSpace() {
   ]);
 
   const lightMode = document.documentElement.classList.contains('light-mode');
-  const bgColor = lightMode ? '#e8d8b5' : '#16100c';
+  const bgColor = lightMode ? '#e8d8b5' : '#140e0b';
   const visNodes = getVisibleNodes();
   const visIds = new Set(visNodes.map((n) => n.id));
 
-  const gNodes = visNodes.map((n) => ({
+  const gNodes = visNodes.map((n, idx) => ({
     id: n.id,
     name: n.name || 'Unnamed',
     gender: n.gender || 'other',
-    fx: n.x ?? 0,
-    fy: -(n.y ?? 0),
-    fz: 0,
+    avatar: n.avatar || '',
+    fx: (n.x ?? 0) * 0.52,
+    fy: -(n.y ?? 0) * 0.52,
+    fz: (idx % 3 - 1) * 18,
     raw: n,
   }));
 
@@ -1445,44 +1446,97 @@ async function render3DSpace() {
       relation: e.relation,
     }));
 
+  const drawWizardCard = (c, node, img) => {
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, c.width, c.height);
+
+    const isSelected = node.id === selectedId;
+    const border = isSelected
+      ? '#ef4444'
+      : node.gender === 'female'
+      ? '#f472b6'
+      : '#d4af37';
+
+    // Ornate Wizarding Card Background
+    g.fillStyle = lightMode ? '#f8eed4' : '#241913';
+    g.strokeStyle = border;
+    g.lineWidth = isSelected ? 7 : 4.5;
+    g.beginPath();
+    g.roundRect(6, 6, 328, 108, 16);
+    g.fill();
+    g.stroke();
+
+    // Inner gold filigree border
+    g.strokeStyle = 'rgba(212, 175, 55, 0.45)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.roundRect(13, 13, 314, 94, 11);
+    g.stroke();
+
+    // Portrait circle (left side)
+    const cx = 62;
+    const cy = 60;
+    const r = 34;
+    g.save();
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.closePath();
+    g.clip();
+
+    if (img && img.complete && img.naturalWidth > 0) {
+      g.drawImage(img, cx - r, cy - r, r * 2, r * 2);
+    } else {
+      g.fillStyle = lightMode ? '#7f1d1d' : '#3b2418';
+      g.fillRect(cx - r, cy - r, r * 2, r * 2);
+      g.fillStyle = '#e5c158';
+      g.font = 'bold 28px Cinzel, Georgia, serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText((node.name || '?')[0].toUpperCase(), cx, cy + 2);
+    }
+    g.restore();
+
+    // Gold ring around portrait
+    g.strokeStyle = '#d4af37';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.stroke();
+
+    // Name text
+    g.fillStyle = lightMode ? '#2c1e16' : '#f3e5c0';
+    g.font = 'bold 24px Cinzel, Georgia, serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    const label = node.name.length > 14 ? node.name.slice(0, 13) + '…' : node.name;
+    g.fillText(label, 110, 60);
+  };
+
   if (!graph3D) {
     graph3D = ForceGraph3D()(container3D)
       .backgroundColor(bgColor)
       .showNavInfo(false)
       .nodeThreeObject((node) => {
         const c = document.createElement('canvas');
-        c.width = 320;
-        c.height = 110;
-        const g = c.getContext('2d');
-
-        const isSelected = node.id === selectedId;
-        const border = isSelected
-          ? '#ef4444'
-          : node.gender === 'female'
-          ? '#f472b6'
-          : node.gender === 'male'
-          ? '#60a5fa'
-          : '#d4af37';
-
-        g.fillStyle = lightMode ? '#fdf6e7' : '#241913';
-        g.strokeStyle = border;
-        g.lineWidth = isSelected ? 8 : 5;
-        g.beginPath();
-        g.roundRect(6, 6, 308, 98, 18);
-        g.fill();
-        g.stroke();
-
-        g.fillStyle = lightMode ? '#2c1e16' : '#f3e5c0';
-        g.font = 'bold 28px Georgia, serif';
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        const label = node.name.length > 18 ? node.name.slice(0, 17) + '…' : node.name;
-        g.fillText(label, 160, 56);
+        c.width = 340;
+        c.height = 120;
+        drawWizardCard(c, node, null);
 
         const tex = new THREE.CanvasTexture(c);
         const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
         const sprite = new THREE.Sprite(mat);
-        sprite.scale.set(96, 33, 1);
+        sprite.scale.set(78, 28, 1);
+
+        if (node.avatar) {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            drawWizardCard(c, node, img);
+            tex.needsUpdate = true;
+          };
+          img.src = node.avatar;
+        }
+
         return sprite;
       })
       .linkColor((link) => {
