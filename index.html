@@ -24,10 +24,19 @@
     .detail-panel.open { display: flex; }
     @media (max-width: 768px) {
       .tree-toolbar { padding: 8px 10px; gap: 6px; }
-      .tree-toolbar .btn { padding: 6px 10px; font-size: 0.78rem; }
-      .detail-panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; max-height: 60vh; padding: 14px; }
+      .tree-toolbar .btn { padding: 6px 10px; font-size: 0.8rem; min-height: 36px; }
+      .toolbar-secondary { display: none !important; }
+      .toolbar-mobile-only { display: inline-flex !important; }
+      #tree-search { width: 130px !important; flex: 1; min-width: 100px; font-size: 16px !important; }
+      #main-person-select { max-width: 120px !important; font-size: 14px !important; }
+      .detail-panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; max-height: 65vh; padding: 14px; border-radius: 14px; }
+      .detail-panel .btn { min-height: 42px; }
+      .form-group input, .form-group select, .form-group textarea { font-size: 16px; padding: 10px; }
       #tree-canvas { touch-action: none; -webkit-user-select: none; user-select: none; }
     }
+    .toolbar-mobile-only { display: none; }
+    .context-menu-list { display: flex; flex-direction: column; gap: 8px; }
+    .context-menu-list .btn { width: 100%; justify-content: flex-start; padding: 12px 14px; font-size: 0.95rem; }
     .btn { padding: 8px 14px; border-radius: 6px; border: 1px solid #b48a3e; background: #2c2017; color: #f3e5c0; cursor: pointer; font-weight: 600; font-size: 0.85rem; display: inline-flex; align-items: center; justify-content: center; font-family: Georgia, "Times New Roman", serif; }
     html.light-mode .btn { background: #f8eed4; color: #2c1e16; }
     .btn-primary { background: #7f1d1d !important; color: #fef3c7 !important; border-color: #d4af37 !important; }
@@ -50,10 +59,11 @@
       </select>
       <input type="text" id="tree-search" placeholder="Search wizard or witch..." style="padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; width:180px;" />
       <button id="add-root-btn" class="btn btn-primary" title="Add a new person">+ Add Person</button>
-      <button id="arrange-btn" class="btn" title="Auto-arrange neatly">✨ Auto-Arrange</button>
-      <button id="export-btn" class="btn" title="Export family tree as JSON">Export</button>
-      <label for="import-file" class="btn" title="Import family tree from JSON" style="margin:0;">Import</label>
+      <button id="arrange-btn" class="btn toolbar-secondary" title="Auto-arrange neatly">✨ Auto-Arrange</button>
+      <button id="export-btn" class="btn toolbar-secondary" title="Export family tree as JSON">Export</button>
+      <label for="import-file" class="btn toolbar-secondary" title="Import family tree from JSON" style="margin:0;">Import</label>
       <input type="file" id="import-file" accept="application/json,.json" style="display:none;" />
+      <button id="mobile-more-btn" class="btn toolbar-mobile-only" title="More actions">⋯</button>
       <button id="themeToggle" class="btn" title="Toggle Light/Dark Theme" style="margin-left:auto;">🌓</button>
     </div>
 
@@ -124,6 +134,60 @@
           </aside>
         </div>
       </div>
+  </div>
+
+  <div id="link-relation-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="link-relation-title">
+    <div class="modal-content" style="max-width: 400px;">
+      <h3 id="link-relation-title">Link Relation</h3>
+      <p id="link-relation-desc" style="margin-top:0; margin-bottom:1rem; color:var(--text-secondary); font-size:0.9rem;"></p>
+      <form id="link-relation-form">
+        <div class="form-group">
+          <label for="link-relation-select">Relationship</label>
+          <select id="link-relation-select" required>
+            <option value="child">Child</option>
+            <option value="parent">Parent</option>
+            <option value="spouse">Spouse</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:1.25rem;">
+          <button type="button" id="link-relation-cancel" class="btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Link</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="node-context-menu" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="ctx-person-name">
+    <div class="modal-content" style="max-width: 340px; padding: 1.25rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 id="ctx-person-name" style="margin:0; font-size:1.1rem;">Person Actions</h3>
+        <button type="button" id="ctx-close-btn" class="btn" style="padding:4px 10px;">✕</button>
+      </div>
+      <div class="context-menu-list">
+        <button type="button" class="btn btn-primary" data-ctx-action="details">✏️ Edit Details</button>
+        <button type="button" class="btn" data-ctx-action="add-child">👶 + New Child</button>
+        <button type="button" class="btn" data-ctx-action="add-spouse">💍 + New Spouse</button>
+        <button type="button" class="btn" data-ctx-action="add-parent">👪 + New Parent</button>
+        <button type="button" class="btn" data-ctx-action="link">🔗 Link to Person</button>
+        <button type="button" class="btn" data-ctx-action="main">👤 Set as Main Person</button>
+        <button type="button" class="btn" data-ctx-action="toggle-collapse">↕️ Minimize / Expand</button>
+        <button type="button" class="btn btn-danger" data-ctx-action="delete">🗑️ Delete Person</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mobile-more-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-label="More Actions">
+    <div class="modal-content" style="max-width: 320px; padding: 1.25rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0; font-size:1.1rem;">Tree Actions</h3>
+        <button type="button" id="mobile-more-close" class="btn" style="padding:4px 10px;">✕</button>
+      </div>
+      <div class="context-menu-list">
+        <button type="button" class="btn" id="mobile-arrange-btn">✨ Auto-Arrange</button>
+        <button type="button" class="btn" id="mobile-export-btn">📤 Export JSON</button>
+        <label for="import-file" class="btn" id="mobile-import-label" style="margin:0;">📥 Import JSON</label>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/src/family-tree.js"></script>

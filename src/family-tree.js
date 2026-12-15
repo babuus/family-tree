@@ -668,8 +668,47 @@ function hitTestNode(wx, wy) {
   return null;
 }
 
-// Pointer events for Pan, Drag, and Click
+// Pointer events for Pan, Drag, Click, Pinch-to-Zoom, and Long-Press
+const activePointers = new Map();
+let pointerDownPos = { x: 0, y: 0 };
+let longPressTimer = null;
+let longPressTriggered = false;
+let lastPinchDist = null;
+let lastPinchMid = null;
+
+function clearLongPress() {
+  if (longPressTimer) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function getPinchMetrics() {
+  const pts = Array.from(activePointers.values());
+  if (pts.length < 2) return null;
+  const [p1, p2] = pts;
+  const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+  return { dist, mid };
+}
+
 canvas.addEventListener('pointerdown', (e) => {
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  canvas.setPointerCapture(e.pointerId);
+
+  if (activePointers.size === 2) {
+    // Switch to pinch-to-zoom mode
+    clearLongPress();
+    draggedNode = null;
+    isPanning = false;
+    const metrics = getPinchMetrics();
+    lastPinchDist = metrics.dist;
+    lastPinchMid = metrics.mid;
+    return;
+  }
+
+  if (activePointers.size > 2) return;
+
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
@@ -684,36 +723,85 @@ canvas.addEventListener('pointerdown', (e) => {
   const hit = hitTestNode(wx, wy);
 
   dragMoved = false;
+  longPressTriggered = false;
+  pointerDownPos = { x: e.clientX, y: e.clientY };
   lastPointer = { x: e.clientX, y: e.clientY };
-  canvas.setPointerCapture(e.pointerId);
 
   if (hit) {
     draggedNode = hit;
+    clearLongPress();
+    longPressTimer = setTimeout(() => {
+      if (!dragMoved && draggedNode && activePointers.size === 1) {
+        longPressTriggered = true;
+        if (navigator.vibrate) navigator.vibrate(30);
+        openNodeContextMenu(draggedNode);
+        draggedNode = null;
+      }
+    }, 500);
   } else {
     isPanning = true;
   }
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (activePointers.has(e.pointerId)) {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  }
+
+  if (activePointers.size === 2) {
+    const metrics = getPinchMetrics();
+    if (metrics && lastPinchDist && lastPinchMid) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = metrics.mid.x - rect.left;
+      const sy = metrics.mid.y - rect.top;
+      const before = screenToWorld(sx, sy);
+
+      const scaleFactor = metrics.dist / lastPinchDist;
+      camZoom = Math.max(0.15, Math.min(4, camZoom * scaleFactor));
+
+      const after = screenToWorld(sx, sy);
+      camX += before.x - after.x;
+      camY += before.y - after.y;
+
+      // Also pan with midpoint movement
+      camX -= (metrics.mid.x - lastPinchMid.x) / camZoom;
+      camY -= (metrics.mid.y - lastPinchMid.y) / camZoom;
+
+      lastPinchDist = metrics.dist;
+      lastPinchMid = metrics.mid;
+      draw();
+    }
+    return;
+  }
+
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
+  const moveThreshold = e.pointerType === 'touch' ? 8 : 4;
+  const distFromDown = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
 
   if (draggedNode) {
-    const dx = (e.clientX - lastPointer.x) / camZoom;
-    const dy = (e.clientY - lastPointer.y) / camZoom;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragMoved = true;
-    draggedNode.x = (draggedNode.x ?? 0) + dx;
-    draggedNode.y = (draggedNode.y ?? 0) + dy;
+    if (!dragMoved && distFromDown > moveThreshold) {
+      dragMoved = true;
+      clearLongPress();
+    }
+    if (dragMoved) {
+      const dx = (e.clientX - lastPointer.x) / camZoom;
+      const dy = (e.clientY - lastPointer.y) / camZoom;
+      draggedNode.x = (draggedNode.x ?? 0) + dx;
+      draggedNode.y = (draggedNode.y ?? 0) + dy;
+      draw();
+    }
     lastPointer = { x: e.clientX, y: e.clientY };
-    draw();
     return;
   }
 
   if (isPanning) {
+    if (!dragMoved && distFromDown > moveThreshold) {
+      dragMoved = true;
+    }
     const dx = (e.clientX - lastPointer.x) / camZoom;
     const dy = (e.clientY - lastPointer.y) / camZoom;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragMoved = true;
     camX -= dx;
     camY -= dy;
     lastPointer = { x: e.clientX, y: e.clientY };
@@ -731,9 +819,21 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 
-canvas.addEventListener('pointerup', (e) => {
+function handlePointerEnd(e) {
+  clearLongPress();
+  activePointers.delete(e.pointerId);
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
+  }
+  if (activePointers.size < 2) {
+    lastPinchDist = null;
+    lastPinchMid = null;
+  }
+  if (longPressTriggered) {
+    longPressTriggered = false;
+    draggedNode = null;
+    isPanning = false;
+    return;
   }
   if (draggedNode) {
     if (dragMoved) {
@@ -748,7 +848,10 @@ canvas.addEventListener('pointerup', (e) => {
   }
   draggedNode = null;
   isPanning = false;
-});
+}
+
+canvas.addEventListener('pointerup', handlePointerEnd);
+canvas.addEventListener('pointercancel', handlePointerEnd);
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -764,6 +867,95 @@ canvas.addEventListener('wheel', (e) => {
   draw();
 }, { passive: false });
 
+let pendingLinkTargetId = null;
+
+function openLinkRelationModal(fromId, toId) {
+  const modal = document.getElementById('link-relation-modal');
+  const desc = document.getElementById('link-relation-desc');
+  const select = document.getElementById('link-relation-select');
+  if (!modal || !select) return;
+
+  const fromNode = nodes.find((node) => node.id === fromId);
+  const toNode = nodes.find((node) => node.id === toId);
+  const fromName = fromNode ? fromNode.name : 'selected person';
+  const toName = toNode ? toNode.name : 'this person';
+
+  if (desc) {
+    desc.textContent = `Relationship from ${fromName} to ${toName}:`;
+  }
+  select.value = 'child';
+  pendingLinkTargetId = toId;
+  modal.style.display = 'flex';
+  select.focus();
+}
+
+function closeLinkRelationModal() {
+  const modal = document.getElementById('link-relation-modal');
+  if (modal) modal.style.display = 'none';
+  pendingLinkTargetId = null;
+}
+
+function applyLinkRelation(fromId, toId, rel) {
+  const r = (rel || '').trim().toLowerCase();
+  if (r === 'child') {
+    edges.push({ id: `e_${Date.now()}`, from: fromId, to: toId, relation: 'parent' });
+  } else if (r === 'parent') {
+    edges.push({ id: `e_${Date.now()}`, from: toId, to: fromId, relation: 'parent' });
+  } else if (r === 'spouse') {
+    edges.push({ id: `e_${Date.now()}`, from: fromId, to: toId, relation: 'spouse' });
+  } else {
+    showToast('Invalid relation. Use child, parent, or spouse.', 'error');
+    return false;
+  }
+  markDirty();
+  computeFamilyFilter(mainPersonId);
+  autoArrange(false);
+  selectPerson(toId);
+  showToast('Linked!', 'success');
+  return true;
+}
+
+const linkRelationForm = document.getElementById('link-relation-form');
+if (linkRelationForm) {
+  linkRelationForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const select = document.getElementById('link-relation-select');
+    if (linkFromId && pendingLinkTargetId && select) {
+      applyLinkRelation(linkFromId, pendingLinkTargetId, select.value);
+    }
+    linkFromId = null;
+    closeLinkRelationModal();
+  });
+}
+
+const linkRelationCancel = document.getElementById('link-relation-cancel');
+if (linkRelationCancel) {
+  linkRelationCancel.addEventListener('click', () => {
+    linkFromId = null;
+    closeLinkRelationModal();
+    showToast('Link cancelled', 'info');
+  });
+}
+
+const linkRelationModal = document.getElementById('link-relation-modal');
+if (linkRelationModal) {
+  linkRelationModal.addEventListener('click', (e) => {
+    if (e.target === linkRelationModal) {
+      linkFromId = null;
+      closeLinkRelationModal();
+      showToast('Link cancelled', 'info');
+    }
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && linkRelationModal && linkRelationModal.style.display === 'flex') {
+    linkFromId = null;
+    closeLinkRelationModal();
+    showToast('Link cancelled', 'info');
+  }
+});
+
 function handleNodeClick(n) {
   if (linkFromId) {
     if (linkFromId === n.id) {
@@ -771,25 +963,7 @@ function handleNodeClick(n) {
       showToast('Link cancelled', 'info');
       return;
     }
-    const rel = prompt('Relationship from selected person to this person? Type: child, parent, or spouse', 'child');
-    const r = (rel || '').trim().toLowerCase();
-    if (r === 'child') {
-      edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'parent' });
-    } else if (r === 'parent') {
-      edges.push({ id: `e_${Date.now()}`, from: n.id, to: linkFromId, relation: 'parent' });
-    } else if (r === 'spouse') {
-      edges.push({ id: `e_${Date.now()}`, from: linkFromId, to: n.id, relation: 'spouse' });
-    } else {
-      showToast('Invalid relation. Use child, parent, or spouse.', 'error');
-      linkFromId = null;
-      return;
-    }
-    linkFromId = null;
-    markDirty();
-    computeFamilyFilter(mainPersonId);
-    autoArrange(false);
-    selectPerson(n.id);
-    showToast('Linked!', 'success');
+    openLinkRelationModal(linkFromId, n.id);
     return;
   }
   selectPerson(n.id);
@@ -1068,6 +1242,94 @@ function init() {
   bindEvents();
   resizeCanvas();
   autoArrange(true);
+}
+
+let contextMenuNodeId = null;
+
+function openNodeContextMenu(node) {
+  const modal = document.getElementById('node-context-menu');
+  const title = document.getElementById('ctx-person-name');
+  if (!modal || !node) return;
+  contextMenuNodeId = node.id;
+  if (title) title.textContent = node.name || 'Person Actions';
+  modal.style.display = 'flex';
+}
+
+function closeNodeContextMenu() {
+  const modal = document.getElementById('node-context-menu');
+  if (modal) modal.style.display = 'none';
+  contextMenuNodeId = null;
+}
+
+const ctxMenuModal = document.getElementById('node-context-menu');
+if (ctxMenuModal) {
+  ctxMenuModal.addEventListener('click', (e) => {
+    if (e.target === ctxMenuModal) closeNodeContextMenu();
+  });
+  const ctxCloseBtn = document.getElementById('ctx-close-btn');
+  if (ctxCloseBtn) ctxCloseBtn.addEventListener('click', closeNodeContextMenu);
+
+  ctxMenuModal.querySelectorAll('[data-ctx-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.getAttribute('data-ctx-action');
+      const id = contextMenuNodeId;
+      closeNodeContextMenu();
+      if (!id) return;
+
+      if (action === 'details') {
+        selectPerson(id);
+      } else if (action === 'add-child') {
+        selectedId = id;
+        document.getElementById('add-child-btn')?.click();
+      } else if (action === 'add-spouse') {
+        selectedId = id;
+        document.getElementById('add-spouse-btn')?.click();
+      } else if (action === 'add-parent') {
+        selectedId = id;
+        document.getElementById('add-parent-btn')?.click();
+      } else if (action === 'link') {
+        linkFromId = id;
+        showToast('Tap another person to link', 'info');
+      } else if (action === 'main') {
+        const sel = document.getElementById('main-person-select');
+        if (sel) {
+          sel.value = id;
+          sel.dispatchEvent(new Event('change'));
+        }
+      } else if (action === 'toggle-collapse') {
+        selectedId = id;
+        document.getElementById('toggle-collapse-btn')?.click();
+      } else if (action === 'delete') {
+        selectedId = id;
+        document.getElementById('delete-person-btn')?.click();
+      }
+    });
+  });
+}
+
+const mobileMoreBtn = document.getElementById('mobile-more-btn');
+const mobileMoreModal = document.getElementById('mobile-more-modal');
+if (mobileMoreBtn && mobileMoreModal) {
+  mobileMoreBtn.addEventListener('click', () => {
+    mobileMoreModal.style.display = 'flex';
+  });
+  mobileMoreModal.addEventListener('click', (e) => {
+    if (e.target === mobileMoreModal) mobileMoreModal.style.display = 'none';
+  });
+  document.getElementById('mobile-more-close')?.addEventListener('click', () => {
+    mobileMoreModal.style.display = 'none';
+  });
+  document.getElementById('mobile-arrange-btn')?.addEventListener('click', () => {
+    mobileMoreModal.style.display = 'none';
+    document.getElementById('arrange-btn')?.click();
+  });
+  document.getElementById('mobile-export-btn')?.addEventListener('click', () => {
+    mobileMoreModal.style.display = 'none';
+    document.getElementById('export-btn')?.click();
+  });
+  document.getElementById('mobile-import-label')?.addEventListener('click', () => {
+    mobileMoreModal.style.display = 'none';
+  });
 }
 
 init();
