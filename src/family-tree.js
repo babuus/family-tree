@@ -1427,14 +1427,19 @@ async function render3DSpace() {
   const visNodes = getVisibleNodes();
   const visIds = new Set(visNodes.map((n) => n.id));
 
-  const gNodes = visNodes.map((n) => ({
-    id: n.id,
-    name: n.name || 'Unnamed',
-    gender: n.gender || 'other',
-    avatar: n.avatar || '',
-    fy: -(n.y ?? 0) * 0.45,
-    raw: n,
-  }));
+  const gNodes = visNodes.map((n) => {
+    const genDepth = Math.round((n.y ?? 0) / GEN_GAP) * 35;
+    return {
+      id: n.id,
+      name: n.name || 'Unnamed',
+      gender: n.gender || 'other',
+      avatar: n.avatar || '',
+      fx: (n.x ?? 0) * 0.55,
+      fy: -(n.y ?? 0) * 0.55,
+      fz: genDepth,
+      raw: n,
+    };
+  });
 
   const gLinks = edges
     .filter((e) => visIds.has(e.from) && visIds.has(e.to))
