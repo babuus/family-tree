@@ -1210,7 +1210,7 @@ function bindEvents() {
   });
 }
 
-function init() {
+async function init() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -1220,6 +1220,19 @@ function init() {
     }
   } catch (e) {
     console.error('Failed to load family tree:', e);
+  }
+
+  if (nodes.length === 0) {
+    try {
+      const res = await fetch('./default-tree.json');
+      if (res.ok) {
+        const data = await res.json();
+        nodes = Array.isArray(data.nodes) ? data.nodes : [];
+        edges = Array.isArray(data.edges) ? data.edges : [];
+      }
+    } catch (e) {
+      console.error('Failed to load default-tree.json:', e);
+    }
   }
 
   if (nodes.length === 0) {
