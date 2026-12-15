@@ -1410,4 +1410,121 @@ if (mobileMoreBtn && mobileMoreModal) {
   });
 }
 
+let is3DMode = false;
+let graph3D = null;
+
+async function render3DSpace() {
+  const container3D = document.getElementById('tree-3d-container');
+  if (!container3D) return;
+
+  const [{ default: ForceGraph3D }, THREE] = await Promise.all([
+    import('3d-force-graph'),
+    import('three'),
+  ]);
+
+  const lightMode = document.documentElement.classList.contains('light-mode');
+  const bgColor = lightMode ? '#e8d8b5' : '#16100c';
+  const visNodes = getVisibleNodes();
+  const visIds = new Set(visNodes.map((n) => n.id));
+
+  const gNodes = visNodes.map((n) => ({
+    id: n.id,
+    name: n.name || 'Unnamed',
+    gender: n.gender || 'other',
+    fx: n.x ?? 0,
+    fy: -(n.y ?? 0),
+    fz: 0,
+    raw: n,
+  }));
+
+  const gLinks = edges
+    .filter((e) => visIds.has(e.from) && visIds.has(e.to))
+    .map((e) => ({
+      source: e.from,
+      target: e.to,
+      relation: e.relation,
+    }));
+
+  if (!graph3D) {
+    graph3D = ForceGraph3D()(container3D)
+      .backgroundColor(bgColor)
+      .showNavInfo(false)
+      .nodeThreeObject((node) => {
+        const c = document.createElement('canvas');
+        c.width = 320;
+        c.height = 110;
+        const g = c.getContext('2d');
+
+        const isSelected = node.id === selectedId;
+        const border = isSelected
+          ? '#ef4444'
+          : node.gender === 'female'
+          ? '#f472b6'
+          : node.gender === 'male'
+          ? '#60a5fa'
+          : '#d4af37';
+
+        g.fillStyle = lightMode ? '#fdf6e7' : '#241913';
+        g.strokeStyle = border;
+        g.lineWidth = isSelected ? 8 : 5;
+        g.beginPath();
+        g.roundRect(6, 6, 308, 98, 18);
+        g.fill();
+        g.stroke();
+
+        g.fillStyle = lightMode ? '#2c1e16' : '#f3e5c0';
+        g.font = 'bold 28px Georgia, serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const label = node.name.length > 18 ? node.name.slice(0, 17) + '…' : node.name;
+        g.fillText(label, 160, 56);
+
+        const tex = new THREE.CanvasTexture(c);
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+        const sprite = new THREE.Sprite(mat);
+        sprite.scale.set(96, 33, 1);
+        return sprite;
+      })
+      .linkColor((link) => {
+        if (link.relation === 'spouse') return lightMode ? '#db2777' : '#f472b6';
+        return lightMode ? '#78350f' : '#e5c158';
+      })
+      .linkWidth((link) => (link.relation === 'spouse' ? 2.5 : 1.8))
+      .linkDirectionalArrowLength((link) => (link.relation === 'parent' ? 6 : 0))
+      .linkDirectionalArrowRelPos(1)
+      .onNodeClick((node) => {
+        selectPerson(node.id);
+        render3DSpace();
+      });
+  } else {
+    graph3D.backgroundColor(bgColor);
+  }
+
+  graph3D.width(container3D.clientWidth || window.innerWidth);
+  graph3D.height(container3D.clientHeight || window.innerHeight - 60);
+  graph3D.graphData({ nodes: gNodes, links: gLinks });
+  setTimeout(() => graph3D?.zoomToFit(400, 60), 150);
+}
+
+const viewModeBtn = document.getElementById('view-mode-btn');
+if (viewModeBtn) {
+  viewModeBtn.addEventListener('click', () => {
+    is3DMode = !is3DMode;
+    const container2D = document.getElementById('tree-3d');
+    const container3D = document.getElementById('tree-3d-container');
+    if (is3DMode) {
+      if (container2D) container2D.style.display = 'none';
+      if (container3D) container3D.style.display = 'block';
+      viewModeBtn.textContent = '🗺️ 2D';
+      render3DSpace();
+    } else {
+      if (container3D) container3D.style.display = 'none';
+      if (container2D) container2D.style.display = 'block';
+      viewModeBtn.textContent = '🧊 3D';
+      resizeCanvas();
+      draw();
+    }
+  });
+}
+
 init();

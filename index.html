@@ -59,6 +59,7 @@
       </select>
       <input type="text" id="tree-search" placeholder="Search wizard or witch..." style="padding:7px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-primary); color:var(--text-primary); font-size:0.85rem; width:180px;" />
       <button id="add-root-btn" class="btn btn-primary" title="Add a new person">+ Add Person</button>
+      <button id="view-mode-btn" class="btn" title="Switch between 2D and 3D view">🧊 3D</button>
       <button id="arrange-btn" class="btn toolbar-secondary" title="Auto-arrange neatly">✨ Auto-Arrange</button>
       <button id="export-btn" class="btn toolbar-secondary" title="Export family tree as JSON">Export</button>
       <label for="import-file" class="btn toolbar-secondary" title="Import family tree from JSON" style="margin:0;">Import</label>
@@ -69,6 +70,7 @@
 
         <div class="tree-body">
           <div id="tree-3d" style="flex:1; width:100%; height:100%; position:relative; overflow:hidden;"></div>
+          <div id="tree-3d-container" style="display:none; flex:1; width:100%; height:100%; position:relative; overflow:hidden;"></div>
           <!-- Floating Google-style Main Person (mobile) & Zoom Controls -->
           <div style="position:fixed; right:20px; bottom:24px; z-index:60; display:flex; flex-direction:column; gap:10px; align-items:center;">
             <button id="mobile-main-person-btn" title="Select Main Person" style="width:42px; height:42px; border-radius:50%; border:1px solid var(--border-color); background:var(--bg-secondary); color:var(--text-primary); font-size:1.1rem; cursor:pointer; box-shadow:0 4px 14px rgba(0,0,0,0.25); display:flex; align-items:center; justify-content:center;">👤</button>
