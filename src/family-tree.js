@@ -563,10 +563,9 @@ function draw() {
     if (!a || !b) return;
     const left = (a.x ?? 0) <= (b.x ?? 0) ? a : b;
     const right = left === a ? b : a;
-    const isMulti = (spouseCount.get(a.id) || 0) > 1 || (spouseCount.get(b.id) || 0) > 1;
     const isNonAdjacent = Math.abs((right.x ?? 0) - (left.x ?? 0)) > FRAME_W + SPOUSE_GAP + 24;
 
-    ctx.strokeStyle = spouseColor;
+    ctx.strokeStyle = lightMode ? '#db2777' : '#f472b6';
     ctx.lineWidth = 2.4;
 
     let midX, midY;
@@ -596,27 +595,6 @@ function draw() {
       ctx.stroke();
       midX = (x1 + x2) / 2;
       midY = (y1 + y2) / 2;
-    }
-
-    if (isMulti) {
-      const label = (a.gender === 'female' || b.gender === 'female') ? 'Wife' : 'Spouse';
-      ctx.save();
-      ctx.font = 'bold 10px Georgia, serif';
-      const tw = ctx.measureText(label).width;
-      const pw = tw + 10;
-      const ph = 16;
-      ctx.fillStyle = lightMode ? '#f8eed4' : '#241913';
-      ctx.strokeStyle = spouseColor;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.roundRect(midX - pw / 2, midY - ph / 2, pw, ph, 6);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = spouseColor;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, midX, midY + 0.5);
-      ctx.restore();
     }
 
     const key = [a.id, b.id].sort().join('_');
