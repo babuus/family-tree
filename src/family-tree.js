@@ -524,6 +524,16 @@ function drawFrame(n, lightMode) {
   ctx.restore();
 }
 
+function getFocusSet(personId) {
+  if (!personId) return null;
+  const set = new Set([personId]);
+  edges.forEach((e) => {
+    if (e.from === personId) set.add(e.to);
+    if (e.to === personId) set.add(e.from);
+  });
+  return set;
+}
+
 function draw() {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.width / dpr;
@@ -541,6 +551,9 @@ function draw() {
 
   const vis = getVisibleNodes();
   const visMap = new Map(vis.map((n) => [n.id, n]));
+
+  const activeFocusId = selectedId || hoverNodeId;
+  const focusSet = getFocusSet(activeFocusId);
 
   const lineColor = lightMode ? '#6b3e1b' : '#d4af37';
   const spouseColor = lightMode ? '#991b1b' : '#e5c158';
@@ -647,7 +660,10 @@ function draw() {
 
   // 3. Draw photo frames & half-line stubs for hidden connections
   vis.forEach((n) => {
+    ctx.save();
+    if (focusSet && !focusSet.has(n.id)) ctx.globalAlpha = 0.22;
     drawFrame(n, lightMode);
+    ctx.restore();
     if (visibleNodeIds) {
       const hid = getHiddenConnections(n.id);
       const stubLen = 24;
@@ -1526,7 +1542,13 @@ async function render3DSpace() {
         drawWizardCard(c, node, null);
 
         const tex = new THREE.CanvasTexture(c);
-        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+        const focusSet = getFocusSet(selectedId);
+        const isDimmed = focusSet && !focusSet.has(node.id);
+        const mat = new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          opacity: isDimmed ? 0.2 : 1,
+        });
         const sprite = new THREE.Sprite(mat);
         sprite.scale.set(78, 28, 1);
 
@@ -1543,15 +1565,33 @@ async function render3DSpace() {
         return sprite;
       })
       .linkColor((link) => {
+        const focusSet = getFocusSet(selectedId);
+        const srcId = typeof link.source === 'object' ? link.source.id : link.source;
+        const tgtId = typeof link.target === 'object' ? link.target.id : link.target;
+        if (focusSet && srcId !== selectedId && tgtId !== selectedId) {
+          return 'rgba(150, 150, 150, 0.12)';
+        }
         if (link.relation === 'spouse') return lightMode ? '#db2777' : '#f472b6';
         return lightMode ? '#78350f' : '#e5c158';
       })
-      .linkWidth((link) => (link.relation === 'spouse' ? 2.5 : 1.8))
+      .linkWidth((link) => {
+        const srcId = typeof link.source === 'object' ? link.source.id : link.source;
+        const tgtId = typeof link.target === 'object' ? link.target.id : link.target;
+        if (selectedId && (srcId === selectedId || tgtId === selectedId)) return 3.5;
+        return link.relation === 'spouse' ? 2.5 : 1.8;
+      })
       .linkDirectionalArrowLength((link) => (link.relation === 'parent' ? 6 : 0))
       .linkDirectionalArrowRelPos(1)
       .onNodeClick((node) => {
         selectPerson(node.id);
         render3DSpace();
+        if (graph3D && node.x !== undefined) {
+          graph3D.cameraPosition(
+            { x: node.x, y: node.y + 25, z: node.z + 200 },
+            { x: node.x, y: node.y, z: node.z },
+            600
+          );
+        }
       });
   } else {
     graph3D.backgroundColor(bgColor);
