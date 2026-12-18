@@ -1,4 +1,13 @@
 import { showToast } from './toast.js';
+import { createIcons, icons } from 'lucide';
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => createIcons({ icons }));
+  } else {
+    createIcons({ icons });
+  }
+}
 
 const STORAGE_KEY = 'family-tree-data-v1';
 
@@ -410,7 +419,7 @@ function drawArrowHead(x, y, angle, size, color) {
 function drawFrame(n, lightMode) {
   const x = (n.x ?? 0) - FRAME_W / 2;
   const y = (n.y ?? 0) - FRAME_H / 2;
-  const isSel = n.id === selectedId;
+  const isSel = linkFromId ? (n.id === linkFromId || n.id === pendingLinkTargetId) : (n.id === selectedId);
   const isHover = n.id === hoverNodeId;
   const isFemale = n.gender === 'female';
 
@@ -450,13 +459,30 @@ function drawFrame(n, lightMode) {
   ctx.fillStyle = isFemale ? '#5c1919' : '#1b2e4b';
   ctx.fillRect(px, py, pw, ph);
 
+function drawImageCover(ctx, img, dx, dy, dw, dh) {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+  const targetRatio = dw / dh;
+  const imgRatio = iw / ih;
+  let sx = 0, sy = 0, sw = iw, sh = ih;
+  if (imgRatio > targetRatio) {
+    sw = ih * targetRatio;
+    sx = (iw - sw) / 2;
+  } else {
+    sh = iw / targetRatio;
+    sy = (ih - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
   const av = getAvatarImage(n.avatar_url);
   if (av && av.loaded) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(px, py, pw, ph);
     ctx.clip();
-    ctx.drawImage(av.img, px, py, pw, ph);
+    drawImageCover(ctx, av.img, px, py, pw, ph);
     ctx.restore();
   } else {
     ctx.font = `700 ${Math.round(pw * 0.42)}px "Cinzel", Georgia, serif`;
@@ -553,7 +579,9 @@ function draw() {
   const visMap = new Map(vis.map((n) => [n.id, n]));
 
   const activeFocusId = selectedId || hoverNodeId;
-  const focusSet = getFocusSet(activeFocusId);
+  const focusSet = linkFromId
+    ? new Set([linkFromId, ...(pendingLinkTargetId ? [pendingLinkTargetId] : [])])
+    : getFocusSet(activeFocusId);
 
   const lineColor = lightMode ? '#6b3e1b' : '#d4af37';
   const spouseColor = lightMode ? '#991b1b' : '#e5c158';
@@ -945,10 +973,20 @@ function openLinkRelationModal(fromId, toId) {
   const fromName = fromNode ? fromNode.name : 'selected person';
   const toName = toNode ? toNode.name : 'this person';
 
-  if (desc) {
-    desc.textContent = `Relationship from ${fromName} to ${toName}:`;
+  const existing = edges.find((e) => (e.from === fromId && e.to === toId) || (e.from === toId && e.to === fromId));
+  let currentRel = 'child';
+  if (existing) {
+    if (existing.relation === 'spouse') currentRel = 'spouse';
+    else if (existing.from === fromId && existing.to === toId) currentRel = 'child';
+    else currentRel = 'parent';
   }
-  select.value = 'child';
+
+  if (desc) {
+    desc.textContent = existing
+      ? `Already linked (${currentRel}). Change relationship from ${fromName} to ${toName}:`
+      : `Relationship from ${fromName} to ${toName}:`;
+  }
+  select.value = currentRel;
   pendingLinkTargetId = toId;
   modal.style.display = 'flex';
   select.focus();
@@ -962,22 +1000,53 @@ function closeLinkRelationModal() {
 
 function applyLinkRelation(fromId, toId, rel) {
   const r = (rel || '').trim().toLowerCase();
+  if (r !== 'child' && r !== 'parent' && r !== 'spouse') {
+    showToast('Invalid relation. Use child, parent, or spouse.', 'error');
+    return false;
+  }
+  const hadExisting = edges.some((e) => (e.from === fromId && e.to === toId) || (e.from === toId && e.to === fromId));
+  edges = edges.filter((e) => !((e.from === fromId && e.to === toId) || (e.from === toId && e.to === fromId)));
+
   if (r === 'child') {
     edges.push({ id: `e_${Date.now()}`, from: fromId, to: toId, relation: 'parent' });
   } else if (r === 'parent') {
     edges.push({ id: `e_${Date.now()}`, from: toId, to: fromId, relation: 'parent' });
   } else if (r === 'spouse') {
     edges.push({ id: `e_${Date.now()}`, from: fromId, to: toId, relation: 'spouse' });
-  } else {
-    showToast('Invalid relation. Use child, parent, or spouse.', 'error');
-    return false;
   }
   markDirty();
   computeFamilyFilter(mainPersonId);
   autoArrange(false);
   selectPerson(toId);
-  showToast('Linked!', 'success');
+  showToast(hadExisting ? 'Relation updated!' : 'Linked!', 'success');
   return true;
+}
+
+function enterLinkMode(fromId) {
+  const fromNode = nodes.find((n) => n.id === fromId);
+  if (!fromNode) return;
+  linkFromId = fromId;
+  pendingLinkTargetId = null;
+  document.getElementById('detail-panel')?.classList.remove('open');
+  const toolbar = document.querySelector('.tree-toolbar');
+  if (toolbar) toolbar.style.display = 'none';
+  const bar = document.getElementById('link-mode-bar');
+  const status = document.getElementById('link-mode-status');
+  const submitBtn = document.getElementById('link-mode-submit');
+  if (status) status.textContent = `Tap portrait to link with ${fromNode.name || 'Unnamed'}`;
+  if (submitBtn) submitBtn.disabled = true;
+  if (bar) bar.style.display = 'flex';
+  draw();
+}
+
+function exitLinkMode() {
+  linkFromId = null;
+  pendingLinkTargetId = null;
+  const bar = document.getElementById('link-mode-bar');
+  if (bar) bar.style.display = 'none';
+  const toolbar = document.querySelector('.tree-toolbar');
+  if (toolbar) toolbar.style.display = 'flex';
+  draw();
 }
 
 const linkRelationForm = document.getElementById('link-relation-form');
@@ -988,8 +1057,8 @@ if (linkRelationForm) {
     if (linkFromId && pendingLinkTargetId && select) {
       applyLinkRelation(linkFromId, pendingLinkTargetId, select.value);
     }
-    linkFromId = null;
     closeLinkRelationModal();
+    exitLinkMode();
   });
 }
 
@@ -1024,28 +1093,113 @@ document.addEventListener('keydown', (e) => {
 function handleNodeClick(n) {
   if (linkFromId) {
     if (linkFromId === n.id) {
-      linkFromId = null;
-      showToast('Link cancelled', 'info');
+      showToast('Select a different portrait', 'info');
       return;
     }
-    openLinkRelationModal(linkFromId, n.id);
+    pendingLinkTargetId = n.id;
+    const status = document.getElementById('link-mode-status');
+    const submitBtn = document.getElementById('link-mode-submit');
+    if (status) status.textContent = `Selected: ${n.name || 'Unnamed'}`;
+    if (submitBtn) submitBtn.disabled = false;
+    draw();
     return;
   }
   selectPerson(n.id);
 }
 
-function populateMainPersonSelect() {
-  const sel = document.getElementById('main-person-select');
-  if (!sel) return;
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">All Families</option>';
+function renderPersonDropdown(filterText = '') {
+  const list = document.getElementById('person-dropdown-list');
+  if (!list) return;
+  const q = filterText.trim().toLowerCase();
+  list.innerHTML = '';
+
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = `combobox-item${!mainPersonId ? ' active' : ''}`;
+  allBtn.textContent = 'All Families';
+  allBtn.addEventListener('click', () => selectMainPersonFromDropdown('', ''));
+  if (!q || 'all families'.includes(q)) {
+    list.appendChild(allBtn);
+  }
+
   nodes.forEach((n) => {
-    const opt = document.createElement('option');
-    opt.value = n.id;
-    opt.textContent = n.name || 'Unnamed';
-    sel.appendChild(opt);
+    const name = n.name || 'Unnamed';
+    if (q && !name.toLowerCase().includes(q)) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `combobox-item${mainPersonId === n.id ? ' active' : ''}`;
+    btn.textContent = name;
+    btn.addEventListener('click', () => selectMainPersonFromDropdown(n.id, name));
+    list.appendChild(btn);
   });
-  sel.value = cur;
+}
+
+function selectMainPersonFromDropdown(id, label) {
+  mainPersonId = id;
+  const hidden = document.getElementById('main-person-select');
+  if (hidden) hidden.value = id;
+  const input = document.getElementById('person-search-input');
+  if (input) input.value = id ? label : '';
+  document.getElementById('person-dropdown-list')?.classList.remove('open');
+
+  computeFamilyFilter(mainPersonId);
+  autoArrange(true);
+  if (mainPersonId) {
+    const target = nodes.find((n) => n.id === mainPersonId);
+    if (target) {
+      camX = target.x ?? 0;
+      camY = target.y ?? 0;
+      camZoom = 1.1;
+    }
+  }
+  draw();
+}
+
+function renderCustomDates(dates = []) {
+  const list = document.getElementById('p-custom-dates-list');
+  if (!list) return;
+  list.innerHTML = '';
+  dates.forEach((item) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex; gap:6px; align-items:center;';
+    row.innerHTML = `
+      <input type="text" class="custom-date-label" placeholder="e.g. Death Date" value="${(item.label || '').replace(/"/g, '&quot;')}" style="flex:1; min-width:0;" />
+      <input type="date" class="custom-date-value" value="${item.date || ''}" style="width:130px;" />
+      <button type="button" class="btn btn-danger" style="padding:4px 8px; min-height:32px;" title="Remove date">×</button>
+    `;
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    list.appendChild(row);
+  });
+}
+
+function renderGallery(gallery = []) {
+  const grid = document.getElementById('p-gallery-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  gallery.forEach((url, idx) => {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative; aspect-ratio:1/1; border-radius:6px; overflow:hidden; border:1px solid var(--border-color); background:#140e0b;';
+    wrap.innerHTML = `
+      <img src="${url}" style="width:100%; height:100%; object-fit:cover; display:block;" />
+      <button type="button" style="position:absolute; top:2px; right:2px; width:20px; height:20px; border-radius:50%; border:none; background:rgba(153,27,27,0.9); color:#fff; font-size:12px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center;" title="Remove photo">×</button>
+    `;
+    wrap.querySelector('button').addEventListener('click', () => {
+      if (!selectedId) return;
+      const p = nodes.find((n) => n.id === selectedId);
+      if (!p || !Array.isArray(p.gallery)) return;
+      p.gallery.splice(idx, 1);
+      renderGallery(p.gallery);
+      markDirty();
+    });
+    grid.appendChild(wrap);
+  });
+}
+
+function populateMainPersonSelect() {
+  const hidden = document.getElementById('main-person-select');
+  if (hidden) hidden.value = mainPersonId || '';
+  const input = document.getElementById('person-search-input');
+  renderPersonDropdown(input ? input.value : '');
 }
 
 function selectPerson(id) {
@@ -1064,10 +1218,14 @@ function selectPerson(id) {
   document.getElementById('p-gender').value = person.gender || 'male';
   document.getElementById('p-birth').value = person.birth_date || '';
   document.getElementById('p-wedding').value = person.wedding_date || '';
+  document.getElementById('p-job').value = person.job || '';
+  document.getElementById('p-address').value = person.address || '';
   document.getElementById('p-phone').value = person.phone || '';
   document.getElementById('p-email').value = person.email || '';
   document.getElementById('p-notes').value = person.notes || '';
   document.getElementById('p-avatar-url').value = person.avatar_url || '';
+  renderCustomDates(person.custom_dates || []);
+  renderGallery(person.gallery || []);
 
   const preview = document.getElementById('p-avatar-preview');
   if (person.avatar_url) {
@@ -1146,23 +1304,56 @@ function bindEvents() {
     showToast('Portrait wall arranged!', 'success');
   });
 
-  document.getElementById('main-person-select').addEventListener('change', (e) => {
-    mainPersonId = e.target.value;
-    computeFamilyFilter(mainPersonId);
-    autoArrange(true);
-    if (mainPersonId) selectPerson(mainPersonId);
-    else selectPerson(null);
+  const searchInput = document.getElementById('person-search-input');
+  const dropdownList = document.getElementById('person-dropdown-list');
+  const dropdownToggle = document.getElementById('person-dropdown-toggle');
+
+  if (searchInput && dropdownList) {
+    searchInput.addEventListener('focus', () => {
+      renderPersonDropdown(searchInput.value);
+      dropdownList.classList.add('open');
+    });
+    searchInput.addEventListener('input', (e) => {
+      renderPersonDropdown(e.target.value);
+      dropdownList.classList.add('open');
+    });
+  }
+
+  if (dropdownToggle && dropdownList) {
+    dropdownToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = dropdownList.classList.contains('open');
+      if (isOpen) {
+        dropdownList.classList.remove('open');
+      } else {
+        renderPersonDropdown('');
+        dropdownList.classList.add('open');
+        searchInput?.focus();
+      }
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#person-combobox')) {
+      dropdownList?.classList.remove('open');
+    }
   });
 
-  document.getElementById('tree-search').addEventListener('input', (e) => {
-    const q = e.target.value.trim().toLowerCase();
-    if (!q) return;
-    const match = getVisibleNodes().find((n) => (n.name || '').toLowerCase().includes(q));
-    if (match) {
-      camX = match.x ?? 0;
-      camY = match.y ?? 0;
-      camZoom = 1.2;
-      selectPerson(match.id);
+  const settingsModal = document.getElementById('settings-modal');
+  const settingsBtn = document.getElementById('settings-btn');
+  const settingsCloseBtn = document.getElementById('settings-close-btn');
+  const closeSettings = () => { if (settingsModal) settingsModal.style.display = 'none'; };
+
+  settingsBtn?.addEventListener('click', () => {
+    if (settingsModal) settingsModal.style.display = 'flex';
+  });
+  settingsCloseBtn?.addEventListener('click', closeSettings);
+  settingsModal?.addEventListener('click', (e) => {
+    if (e.target === settingsModal) closeSettings();
+  });
+  settingsModal?.querySelectorAll('button, label').forEach((el) => {
+    if (el.id !== 'settings-close-btn') {
+      el.addEventListener('click', closeSettings);
     }
   });
 
@@ -1177,39 +1368,162 @@ function bindEvents() {
 
   document.getElementById('close-detail-btn').addEventListener('click', () => selectPerson(null));
 
+  document.getElementById('add-custom-date-btn')?.addEventListener('click', () => {
+    const list = document.getElementById('p-custom-dates-list');
+    if (!list) return;
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex; gap:6px; align-items:center;';
+    row.innerHTML = `
+      <input type="text" class="custom-date-label" placeholder="e.g. Death Date" style="flex:1; min-width:0;" />
+      <input type="date" class="custom-date-value" style="width:130px;" />
+      <button type="button" class="btn btn-danger" style="padding:4px 8px; min-height:32px;" title="Remove date">×</button>
+    `;
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    list.appendChild(row);
+  });
+
+  document.getElementById('p-gallery-file')?.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length || !selectedId) return;
+    const p = nodes.find((n) => n.id === selectedId);
+    if (!p) return;
+    if (!Array.isArray(p.gallery)) p.gallery = [];
+    for (const file of files) {
+      const url = await fileToDataUrl(file);
+      p.gallery.push(url);
+    }
+    renderGallery(p.gallery);
+    markDirty();
+    showToast(`Added ${files.length} photo(s) to gallery`, 'success');
+  });
+
   document.getElementById('person-form').addEventListener('submit', (e) => {
     e.preventDefault();
     if (!selectedId) return;
     const p = nodes.find((n) => n.id === selectedId);
     if (!p) return;
+    if (!confirm(`Save changes to "${p.name || 'this person'}"?`)) return;
     p.name = document.getElementById('p-name').value.trim();
     p.gender = document.getElementById('p-gender').value;
     p.birth_date = document.getElementById('p-birth').value;
     p.wedding_date = document.getElementById('p-wedding').value;
+    p.job = document.getElementById('p-job').value.trim();
+    p.address = document.getElementById('p-address').value.trim();
     p.phone = document.getElementById('p-phone').value;
     p.email = document.getElementById('p-email').value;
     p.notes = document.getElementById('p-notes').value;
     p.avatar_url = document.getElementById('p-avatar-url').value;
+    const customDates = [];
+    document.querySelectorAll('#p-custom-dates-list > div').forEach((row) => {
+      const label = row.querySelector('.custom-date-label')?.value.trim();
+      const date = row.querySelector('.custom-date-value')?.value;
+      if (label || date) customDates.push({ label: label || 'Event', date: date || '' });
+    });
+    p.custom_dates = customDates;
     populateMainPersonSelect();
     markDirty();
     draw();
     showToast('Details updated', 'success');
   });
 
-  document.getElementById('p-avatar-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const dataUrl = await fileToDataUrl(file);
-    document.getElementById('p-avatar-url').value = dataUrl;
-    document.getElementById('p-avatar-preview').innerHTML = `<img src="${dataUrl}" style="width:100%;height:100%;object-fit:cover;" />`;
+  const cropModal = document.getElementById('avatar-crop-modal');
+  const cropCanvas = document.getElementById('avatar-crop-canvas');
+  const cropZoom = document.getElementById('avatar-crop-zoom');
+  let cropImg = null;
+  let cropScale = 1;
+  let cropOffsetX = 0;
+  let cropOffsetY = 0;
+  let cropDragging = false;
+  let cropLastX = 0;
+  let cropLastY = 0;
+
+  function renderCropPreview() {
+    if (!cropCanvas || !cropImg) return;
+    const c = cropCanvas.getContext('2d');
+    const size = cropCanvas.width;
+    c.clearRect(0, 0, size, size);
+    const iw = cropImg.naturalWidth || cropImg.width;
+    const ih = cropImg.naturalHeight || cropImg.height;
+    const baseScale = Math.max(size / iw, size / ih);
+    const totalScale = baseScale * cropScale;
+    const dw = iw * totalScale;
+    const dh = ih * totalScale;
+    const maxOffX = Math.max(0, (dw - size) / 2);
+    const maxOffY = Math.max(0, (dh - size) / 2);
+    cropOffsetX = Math.max(-maxOffX, Math.min(maxOffX, cropOffsetX));
+    cropOffsetY = Math.max(-maxOffY, Math.min(maxOffY, cropOffsetY));
+    const dx = (size - dw) / 2 + cropOffsetX;
+    const dy = (size - dh) / 2 + cropOffsetY;
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = 'high';
+    c.drawImage(cropImg, dx, dy, dw, dh);
+  }
+
+  function closeCropModal() {
+    if (cropModal) cropModal.style.display = 'none';
+    cropImg = null;
+  }
+
+  cropCanvas?.addEventListener('pointerdown', (e) => {
+    cropDragging = true;
+    cropLastX = e.clientX;
+    cropLastY = e.clientY;
+    cropCanvas.setPointerCapture(e.pointerId);
+  });
+  cropCanvas?.addEventListener('pointermove', (e) => {
+    if (!cropDragging) return;
+    cropOffsetX += e.clientX - cropLastX;
+    cropOffsetY += e.clientY - cropLastY;
+    cropLastX = e.clientX;
+    cropLastY = e.clientY;
+    renderCropPreview();
+  });
+  cropCanvas?.addEventListener('pointerup', () => { cropDragging = false; });
+  cropCanvas?.addEventListener('pointercancel', () => { cropDragging = false; });
+
+  cropZoom?.addEventListener('input', (e) => {
+    cropScale = parseFloat(e.target.value) || 1;
+    renderCropPreview();
+  });
+
+  document.getElementById('crop-cancel-btn')?.addEventListener('click', closeCropModal);
+  document.getElementById('crop-cancel-x')?.addEventListener('click', closeCropModal);
+
+  document.getElementById('crop-apply-btn')?.addEventListener('click', () => {
+    if (!cropCanvas || !cropImg) return;
+    const croppedUrl = cropCanvas.toDataURL('image/jpeg', 0.9);
+    document.getElementById('p-avatar-url').value = croppedUrl;
+    document.getElementById('p-avatar-preview').innerHTML = `<img src="${croppedUrl}" style="width:100%;height:100%;object-fit:cover;" />`;
     if (selectedId) {
       const p = nodes.find((n) => n.id === selectedId);
       if (p) {
-        p.avatar_url = dataUrl;
+        p.avatar_url = croppedUrl;
         markDirty();
         draw();
       }
     }
+    closeCropModal();
+    showToast('Photo updated', 'success');
+  });
+
+  document.getElementById('p-avatar-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const dataUrl = await fileToDataUrl(file);
+    const img = new Image();
+    img.onload = () => {
+      cropImg = img;
+      cropScale = 1;
+      cropOffsetX = 0;
+      cropOffsetY = 0;
+      if (cropZoom) cropZoom.value = '1';
+      if (cropModal) cropModal.style.display = 'flex';
+      renderCropPreview();
+      createIcons({ icons });
+    };
+    img.src = dataUrl;
   });
 
   document.getElementById('add-child-btn').addEventListener('click', () => addRelative('child'));
@@ -1218,8 +1532,18 @@ function bindEvents() {
 
   document.getElementById('link-person-btn').addEventListener('click', () => {
     if (!selectedId) return;
-    linkFromId = selectedId;
-    showToast('Click another portrait to link', 'info');
+    enterLinkMode(selectedId);
+  });
+
+  document.getElementById('link-mode-cancel')?.addEventListener('click', () => {
+    exitLinkMode();
+    showToast('Link cancelled', 'info');
+  });
+
+  document.getElementById('link-mode-submit')?.addEventListener('click', () => {
+    if (linkFromId && pendingLinkTargetId) {
+      openLinkRelationModal(linkFromId, pendingLinkTargetId);
+    }
   });
 
   const expandBtn = document.getElementById('expand-next-btn');
@@ -1382,8 +1706,7 @@ if (ctxMenuModal) {
         selectedId = id;
         document.getElementById('add-parent-btn')?.click();
       } else if (action === 'link') {
-        linkFromId = id;
-        showToast('Tap another person to link', 'info');
+        enterLinkMode(id);
       } else if (action === 'main') {
         const sel = document.getElementById('main-person-select');
         if (sel) {
@@ -1614,12 +1937,14 @@ if (viewModeBtn) {
     if (is3DMode) {
       if (container2D) container2D.style.display = 'none';
       if (container3D) container3D.style.display = 'block';
-      viewModeBtn.textContent = '🗺️ 2D';
+      viewModeBtn.innerHTML = '<i data-lucide="map" class="icon-sm"></i><span>Switch to 2D</span>';
+      createIcons({ icons });
       render3DSpace();
     } else {
       if (container3D) container3D.style.display = 'none';
       if (container2D) container2D.style.display = 'block';
-      viewModeBtn.textContent = '🧊 3D';
+      viewModeBtn.innerHTML = '<i data-lucide="box" class="icon-sm"></i><span>Switch to 3D</span>';
+      createIcons({ icons });
       resizeCanvas();
       draw();
     }

@@ -1,11 +1,15 @@
 export function showToast(message, type = 'info') {
+  const toolbar = document.querySelector('.tree-toolbar');
+  const topOffset = toolbar ? Math.max(76, Math.round(toolbar.getBoundingClientRect().bottom + 10)) : 76;
   let container = document.getElementById('toast-container');
   if (!container) {
     container = document.createElement('div');
     container.id = 'toast-container';
     container.style.cssText =
-      'position:fixed; top:16px; left:50%; transform:translateX(-50%); z-index:9999; display:flex; flex-direction:column; gap:8px; align-items:center; pointer-events:none;';
+      `position:fixed; top:${topOffset}px; left:50%; transform:translateX(-50%); z-index:9999; display:flex; flex-direction:column; gap:8px; align-items:center; pointer-events:none; max-width:calc(100vw - 32px); width:max-content;`;
     document.body.appendChild(container);
+  } else {
+    container.style.top = `${topOffset}px`;
   }
 
   const colors = {
